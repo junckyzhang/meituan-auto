@@ -1,0 +1,46 @@
+# ── 凭证 / 登录态（严禁上传）────────────────────────
+feishu_config.json
+meituan_cookies.json
+browser_data/
+
+# ── 采集数据 / 报表（含真实经营数据）───────────────
+*.jsonl
+*.xlsx
+traffic_data.json
+promo_data.json
+products_snapshot.json
+promo_snapshot.json
+traffic_snapshot.json
+
+# ── 调试截图 / 图片 ─────────────────────────────
+*.png
+*.jpeg
+*.jpg
+
+# ── 抓取的临时文档 ──────────────────────────────
+_doc_raw.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 日志
+*.log
+
+# 临时文件
+.DS_Store
+
+# codegraph 索引
+.codegraph/
