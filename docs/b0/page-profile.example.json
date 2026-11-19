@@ -1,0 +1,10 @@
+{
+  "version": "example-not-a-real-meituan-selector",
+  "status": "example_only",
+  "allowed_hosts": ["shangoue.meituan.com"],
+  "frame_selector": null,
+  "scope_selector": "[data-example='current-store']",
+  "store_id_selector": "[data-example='store-id']",
+  "store_id_attribute": null,
+  "store_name_selector": "[data-example='store-name']"
+}

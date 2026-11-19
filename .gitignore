@@ -44,3 +44,13 @@ ENV/
 
 # codegraph 索引
 .codegraph/
+
+# 本地诊断与服务运行数据（不提交门店及授权信息）
+.local/
+.env
+.env.*
+!.env.example
+.venv-service/
+node_modules/
+.pytest_cache/
+.coverage

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:meituan-auto:b0:browser-command:v1",
+  "title": "Local browser task envelope; not a merchant API",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "command_id", "workspace_id", "channel_store_id", "command", "payload"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command_id": {"$ref": "#/$defs/uuid"},
+    "workspace_id": {"$ref": "#/$defs/uuid"},
+    "channel_store_id": {"$ref": "#/$defs/uuid"},
+    "cookie_id": {"$ref": "#/$defs/uuid"},
+    "agent_instance_id": {"$ref": "#/$defs/uuid"},
+    "config_version": {"type": "integer", "minimum": 1},
+    "command": {"enum": ["browser.session.create", "browser.session.open", "browser.session.verify", "browser.collect", "browser.action.execute"]},
+    "payload": {"type": "object"}
+  },
+  "allOf": [
+    {"if": {"properties": {"command": {"const": "browser.session.create"}}},
+     "then": {"not": {"required": ["cookie_id"]}},
+     "else": {"required": ["cookie_id"]}},
+    {"if": {"required": ["agent_instance_id"]}, "then": {"required": ["config_version"]}}
+  ],
+  "oneOf": [
+    {"properties": {"command": {"const": "browser.session.create"}, "payload": {"$ref": "#/$defs/create"}}},
+    {"properties": {"command": {"const": "browser.session.open"}, "payload": {"$ref": "#/$defs/open"}}},
+    {"properties": {"command": {"const": "browser.session.verify"}, "payload": {"$ref": "#/$defs/verify"}}},
+    {"properties": {"command": {"const": "browser.collect"}, "payload": {"$ref": "#/$defs/collect"}}},
+    {"properties": {"command": {"const": "browser.action.execute"}, "payload": {"$ref": "#/$defs/execute"}}}
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "storeId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$"},
+    "create": {
+      "type": "object", "additionalProperties": false,
+      "required": ["platform"],
+      "properties": {
+        "platform": {"enum": ["meituan", "taobao_flash", "jd_instant"]},
+        "expected_external_store_id": {"$ref": "#/$defs/storeId"},
+        "expected_store_name": {"type": "string", "minLength": 1, "maxLength": 200}
+      }
+    },
+    "open": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {"enum": ["verify_saved_cookies", "refresh_from_existing_chrome", "manual_takeover"]}
+      }
+    },
+    "verify": {
+      "type": "object", "additionalProperties": false,
+      "required": ["recipe_version"],
+      "properties": {"recipe_version": {"type": "string", "minLength": 1, "maxLength": 100}}
+    },
+    "collect": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kinds", "business_date"],
+      "properties": {
+        "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["traffic", "promotion", "products"]}},
+        "business_date": {"type": "string", "format": "date"},
+        "scheduled_for": {"type": "string", "format": "date-time"}
+      }
+    },
+    "execute": {
+      "type": "object", "additionalProperties": false,
+      "required": ["action_request_id", "expected_action_version"],
+      "properties": {
+        "action_request_id": {"$ref": "#/$defs/uuid"},
+        "expected_action_version": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>闪购 · 多门店工作台</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/canvas.css">
+  <script src="/assets/app.js" type="module"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-icon">闪</span><div>闪购工作台<small>STORE OPERATIONS</small></div></div>
+    <div class="workspace"><span class="workspace-symbol">◈</span><div id="workspace-name">本地工作空间</div><span class="local-label">本地</span></div>
+    <div class="nav-label">工作空间</div>
+    <nav aria-label="主导航">
+      <button class="nav-item active" data-tab="canvas"><span>⌘</span>运营画布</button>
+      <button class="nav-item" data-tab="stores"><span>▦</span>门店中心</button>
+      <button class="nav-item" data-tab="operators"><span>♙</span>运营人员</button>
+      <button class="nav-item" data-tab="agents"><span>◇</span>Agent 中心</button>
+      <button class="nav-item" data-tab="system"><span>◎</span>运行状态</button>
+      <button class="nav-item" data-tab="members"><span>⚿</span>成员与权限</button>
+    </nav>
+    <div class="sidebar-bottom"><div class="phase-label">Agent 功能版 · 2026.11.18</div><p>店长播报 · 分析师采集 · 投手策略</p><p class="muted">布局按成员保存</p><button id="signout" class="quiet">退出工作台</button></div>
+  </aside>
+  <main>
+    <header class="topbar"><div><span class="breadcrumb">工作空间</span><span class="slash">/</span><span id="breadcrumb-page">门店中心</span></div><div class="top-right"><span id="connection" class="badge">连接中</span><span id="member-name">未登录</span></div></header>
+    <div class="content">
+      <section class="page-heading"><div><div class="eyebrow">MULTI-STORE OPERATIONS</div><h1 id="page-title">让每家门店，各自有序运行</h1><p id="page-description">建立实体门店与渠道关系，独立管理每家店的登录会话和 Agent。</p></div><div class="actions"><button id="refresh" class="secondary">↻ 刷新</button><button id="create-primary" class="primary">＋ 新增实体门店</button></div></section>
+      <div id="alert" role="alert" hidden></div>
+      <div id="main-panel"></div>
+      <footer>美团原登录、采集和页面操作沿用 · 现有采集表结构保持兼容</footer>
+    </div>
+  </main>
+  <dialog id="auth-dialog" class="auth-dialog">
+    <div class="auth-logo">闪</div><div class="eyebrow">WELCOME TO YOUR WORKSPACE</div>
+    <h2>连接你的门店工作台</h2><p class="muted">使用本地工作空间的登录凭据。首次使用请先初始化。</p>
+    <div class="segmented"><button id="auth-login" class="selected" type="button">登录</button><button id="auth-setup" type="button">首次初始化</button></div>
+    <form id="auth-form">
+      <div id="setup-fields" hidden><label>工作空间名称<input name="workspace_name" value="我的闪购门店" maxlength="160"></label><label>管理员姓名<input name="admin_name" value="管理员" maxlength="160"></label></div>
+      <label id="credential-label">登录凭据<input id="credential" name="credential" type="password" required autocomplete="off"></label>
+      <p id="auth-hint" class="field-help">登录凭据由初始化流程或管理员创建，不是美团账号密码。</p>
+      <p id="auth-error" role="alert" class="error-text"></p>
+      <button id="auth-submit" class="primary full">进入工作台</button>
+    </form>
+  </dialog>
+  <dialog id="form-dialog"><div class="dialog-heading"><h2 id="form-title"></h2><button class="icon-button" id="form-close" aria-label="关闭">×</button></div><form id="generic-form"><div id="form-fields"></div><p id="form-error" class="error-text" role="alert"></p><div class="dialog-actions"><button type="button" id="form-cancel" class="secondary">取消</button><button class="primary" id="form-submit">保存</button></div></form></dialog>
+  <dialog id="detail-dialog" class="detail-dialog"><div class="dialog-heading"><h2 id="detail-title"></h2><button class="icon-button" id="detail-close" aria-label="关闭">×</button></div><div id="detail-body"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

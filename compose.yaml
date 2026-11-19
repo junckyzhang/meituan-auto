@@ -1,0 +1,76 @@
+name: meituan-ops
+x-service: &service
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  environment: &environment
+    DATABASE_URL: postgresql+psycopg://ops:${POSTGRES_PASSWORD:?Run scripts/start_local.sh first}@postgres:5432/ops
+    REDIS_URL: redis://redis:6379/0
+    DATA_ROOT: /data
+    BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:?Run scripts/start_local.sh first}
+  volumes:
+    - store-data:/data
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ops
+      POSTGRES_DB: ops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/start_local.sh first}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U ops -d ops"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    <<: *service
+    command: [python, -m, backend.app.cli, migrate]
+    restart: "no"
+  web:
+    <<: *service
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  worker:
+    <<: *service
+    command: [celery, -A, backend.app.runtime.celery_app, worker, --loglevel=WARNING, --concurrency=2, "--queues=local,notifications"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  scheduler:
+    <<: *service
+    command: [python, -m, backend.app.runtime]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+volumes:
+  postgres-data:
+  redis-data:
+  store-data:

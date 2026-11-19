@@ -1,0 +1,78 @@
+{
+  "version": "b0-v2-preserve-existing-storage",
+  "source": "data_store.py",
+  "workbook": "meituan_data.xlsx",
+  "policy": "preserve_sheet_names_column_names_order_units_row_builders_and_dedup",
+  "store_isolation": "separate_existing_format_files_per_channel_store; metadata_external",
+  "tables": [
+    {
+      "sheet_name": "流量数据",
+      "source_constant": "TRAFFIC_COLS",
+      "columns": [
+        "ts",
+        "date",
+        "poi_view_uv",
+        "poi_enter_uv",
+        "poi_ord_uv",
+        "poi_view_enter_rate",
+        "poi_enter_ord_rate",
+        "poi_view_ord_rate",
+        "delta_poi_view_uv",
+        "delta_poi_enter_uv",
+        "delta_poi_ord_uv",
+        "delta_poi_view_enter_rate",
+        "delta_poi_enter_ord_rate",
+        "delta_poi_view_ord_rate",
+        "prev_ts"
+      ],
+      "dedup_key": [
+        "ts"
+      ],
+      "row_builder": "build_traffic_row"
+    },
+    {
+      "sheet_name": "推广数据",
+      "source_constant": "PROMO_COLS",
+      "columns": [
+        "ts",
+        "date",
+        "ad_cost",
+        "ad_show",
+        "ad_click",
+        "ad_click_rate",
+        "ad_bid",
+        "ad_orient_product",
+        "ad_orient_other",
+        "ad_cost_per_click",
+        "ad_final_bid_range",
+        "ad_order_roi",
+        "delta_ad_cost",
+        "delta_ad_show",
+        "delta_ad_click",
+        "delta_ad_order_roi",
+        "prev_ts"
+      ],
+      "dedup_key": [
+        "ts"
+      ],
+      "row_builder": "build_promo_row"
+    },
+    {
+      "sheet_name": "商品数据",
+      "source_constant": "PRODUCT_COLS",
+      "columns": [
+        "ts",
+        "date",
+        "sku_id",
+        "name",
+        "month_sale",
+        "stock"
+      ],
+      "dedup_key": [
+        "ts",
+        "sku_id"
+      ],
+      "row_builder": "build_product_rows"
+    }
+  ]
+}

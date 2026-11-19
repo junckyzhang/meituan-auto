@@ -1,0 +1,11 @@
+*
+!backend/
+!backend/**
+!frontend/
+!frontend/**
+!docs/
+!docs/b0/
+!docs/b0/legacy-table-schema.json
+!data_store.py
+**/__pycache__/
+**/*.pyc
