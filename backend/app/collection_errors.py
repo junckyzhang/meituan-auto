@@ -48,6 +48,11 @@ def failure_line(content, dataset):
     }
     code = error.get('cause_code') or error['code']
     reason = reasons.get(code, '未取得有效数据（'+code+'）')
-    retry = '等待60秒并刷新后再等待60秒，仍' if error.get('attempts') == 2 and error.get('wait_seconds') == 60 else ''
+    attempts,wait = error.get('attempts'),error.get('wait_seconds')
+    retry = ''
+    if wait == 30 and attempts in (1,2,3):
+        retry = f'等待{attempts}轮、每轮30秒'+(f'，刷新重试{attempts-1}次' if attempts>1 else '')+'后，仍'
+    elif attempts == 2 and wait == 60:
+        retry = '等待60秒并刷新后再等待60秒，仍'
     label = {'traffic': '全店流量', 'promo': '推广数据', 'products': '商品数据'}[dataset]
     return f'⚠️ {label}采集失败：{retry}{reason}。'

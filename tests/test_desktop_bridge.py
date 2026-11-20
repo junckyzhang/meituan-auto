@@ -113,7 +113,7 @@ class DesktopExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_collection_retry_failure_survives_the_extension_bridge(self):
         bridge,run=DesktopBridge(),command(kind='agent.collect_promo')
         token=bridge.state.pair(bridge.state.challenge(run),ORIGIN)['token']
-        failure={'attempts':2,'wait_seconds':60,'cause_code':'COLLECTION_TIMEOUT'}
+        failure={'attempts':3,'wait_seconds':30,'cause_code':'COLLECTION_TIMEOUT'}
         with patch('scripts.desktop_bridge.selected_profile'),patch('scripts.desktop_bridge.promotion_route',return_value=None):
             task=asyncio.create_task(bridge.execute(run,None));await asyncio.sleep(.01)
             payload=bridge.state.dispatch(token,ORIGIN,'/poll',{'protocol':3,'supports_auto_navigation':True})

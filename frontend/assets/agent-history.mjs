@@ -7,18 +7,19 @@ const decisions={insufficient_data:'样本不足',stale_data:'数据过期',budg
 Object.assign(reasons,{PROMOTION_FRAME_NOT_FOUND:'未找到推广操作页面',PROMOTION_FIELD_NOT_FOUND:'未找到推广金额设置',
   WAITING_BID_RESULT:'等待投手确认最终执行结果',PROMOTION_FINALIZED:'本轮已确认不执行，请重新采集分析',
   PROMOTION_EDIT_UNAVAILABLE:'未找到金额右侧修改入口',PROMOTION_TAB_UNAVAILABLE:'未找到曝光进店页面',
-  PROMOTION_ENTRY_AMBIGUOUS:'存在多个推广设置入口',PROMOTION_DIALOG_NOT_FOUND:'修改窗口未打开',
+  PROMOTION_ENTRY_AMBIGUOUS:'存在多个推广设置入口',PROMOTION_DIALOG_NOT_FOUND:'未识别到对应修改浮窗',
   PROMOTION_DIALOG_AMBIGUOUS:'存在多个修改窗口',PROMOTION_INPUT_AMBIGUOUS:'无法确定金额输入框',
-  PROMOTION_AMOUNT_INVALID:'页面金额无法识别',PROMOTION_INPUT_MISMATCH:'输入框未接受目标金额',
-  PROMOTION_AMOUNT_OUT_OF_RANGE:'目标金额超出页面允许范围',PROMOTION_STEPPER_UNAVAILABLE:'只读金额框未找到调节按钮',
+  PROMOTION_AMOUNT_INVALID:'页面金额无法识别',PROMOTION_INPUT_MISMATCH:'页面金额未更新到目标值',
+  PROMOTION_AMOUNT_OUT_OF_RANGE:'目标金额超出页面允许范围',PROMOTION_STEPPER_UNAVAILABLE:'未找到金额加减按钮',
   PROMOTION_SAVE_AMBIGUOUS:'无法确定保存按钮',PROMOTION_SAVE_FAILED:'页面保存失败',PROMOTION_READBACK_TIMEOUT:'保存后读取结果超时'});
 function fallbackBidSummary(item){
   const d=item.decision;
   if(item.execution_error==='PROMOTION_RESULT_UNKNOWN'||item.execution_status==='unknown')return ['调价结果待核实：未确认保存结果。'];
   if(['failed','cancelled'].includes(item.execution_status))return ['调价失败：'+(reasons[item.execution_error]||item.execution_error||'执行未完成')];
+  if(d.operation==='hold'&&d.reason==='platform_min_bid')return ['本次未调价：已达平台最低出价 0.50 元'];
   if(d.operation==='hold')return [['within_target','bid_limit','budget_reached','cooldown','daily_limit'].includes(d.reason)?'投放无异常':'暂不调价：'+(decisions[d.reason]||d.reason)];
   if(item.execution_status==='skipped')return ['本次未调价：'+({AUTO_EXECUTION_DISABLED:'自动执行未开启',CONFIG_CHANGED:'投手配置已变化',
-    REQUESTER_DISABLED:'执行账号已停用',PROMOTION_DISPATCH_TIMEOUT:'调价任务未能在时限内派发'}[d.non_execution_reason]||'已确认不执行')];
+    PLATFORM_MIN_BID:'已达平台最低出价 0.50 元',REQUESTER_DISABLED:'执行账号已停用',PROMOTION_DISPATCH_TIMEOUT:'调价任务未能在时限内派发'}[d.non_execution_reason]||'已确认不执行')];
   if(!['increase','decrease'].includes(d.operation))return ['暂无调价评估'];
   if(item.execution_status!=='succeeded')return [item.execution_status==='running'?'调价执行中':item.execution_status==='queued'?'调价待执行':'本次未执行调价'];
   const result=item.execution_result;

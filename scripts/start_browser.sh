@@ -15,4 +15,10 @@ if [ "${1:-}" = '--configure-identity' ]; then
   echo '首次使用请在对应 Chrome 账号加载项目 chrome-extension 目录中的扩展。'
   exit 1
 fi
+# Hold only system-sleep assertions. Display sleep and screen locking remain allowed.
+# Assertions end with the connector; no persistent macOS power settings are changed.
+if [ "$(uname -s)" = 'Darwin' ] && [ -x /usr/bin/caffeinate ]; then
+  echo '已启用运行期间防休眠：屏幕可以熄灭或锁定，请保持本机连接程序运行。'
+  exec /usr/bin/caffeinate -is "$browser_python" -m scripts.chrome_worker "$@"
+fi
 exec "$browser_python" -m scripts.chrome_worker "$@"

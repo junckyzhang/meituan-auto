@@ -48,7 +48,7 @@ export async function mountAgentOperations(container,{agent,api,writable,admin,o
       form.append(el('p','自动执行须同时启用策略评估。每日预算按门店时区执行；改价按最新分析结果执行。保存基础金额本身不会立即提交修改。','field-help'));
       const strategy=el('fieldset');strategy.append(el('legend','自动调价策略'));form.append(strategy);
       for(const [key,title] of Object.entries({conversion_rate:'进店转化率阈值（%，进店→下单）',min_enter_users:'加价最低时段进店用户数',increase_cpo:'加价：时段单均成本低于（元/单）',decrease_cpo:'降价：时段单均成本达到（元/单）',no_order_spend:'降价：无订单且时段花费超过（元）',step:'每次加减价（元）',min_bid:'最低推广出价（元）',max_bid:'最高推广出价（元）',cooldown_minutes:'自动调价冷却（分钟）',daily_limit:'每日最大调价次数',max_age_minutes:'分析数据有效期（分钟）'}))input(strategy,key,title,cfg[key],'number');
-      strategy.append(el('p','按原规则：转化率达标、进店人数达标且单均成本低于加价阈值时加价；有订单但推广花费为 0 时也加价。否则，转化率低于阈值、无订单且花费超限、或单均成本达到降价阈值时降价。进店用户数使用全店时段进店人数。','field-help'));
+      strategy.append(el('p','按原规则：转化率达标、进店人数达标且单均成本低于加价阈值时加价；有订单但推广花费为 0 时也加价。否则，转化率低于阈值、无订单且花费超限、或单均成本达到降价阈值时降价。进店用户数使用全店时段进店人数。平台最低出价为 0.50 元，达到最低价时跳过降价，仍可正常加价。','field-help'));
     }
     input(form,'note','备注',cfg.note);
     for(const field of form.querySelectorAll('input,select'))field.disabled=!writable;

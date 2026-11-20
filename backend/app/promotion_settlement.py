@@ -1,10 +1,11 @@
 """Resolve a report's bid outcome before its delivery can start."""
 from datetime import datetime,timezone
 from uuid import uuid5,NAMESPACE_URL
-from backend.app.agent_policy import configuration
+from backend.app.agent_policy import configuration,at_platform_bid_floor
 
 
 def non_execution_reason(proposal,now):
+    if at_platform_bid_floor(proposal['decision']):return 'PLATFORM_MIN_BID'
     if proposal['decision'].get('operation') not in ('increase','decrease'):
         return 'NO_BID_CHANGE'
     if proposal.get('lifecycle')=='archived' or proposal.get('current_version')!=proposal['config_version']:

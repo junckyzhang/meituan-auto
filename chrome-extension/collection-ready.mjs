@@ -3,6 +3,7 @@ import {promotionPage} from './promotion-page.mjs';
 
 const fatal=new Set(['LOGIN_REQUIRED','STORE_MISMATCH','PAGE_STORE_CHANGED','PAGE_STORE_ID_AMBIGUOUS',
   'DESKTOP_PAGE_CHANGED','DESKTOP_OPERATION_TIMEOUT','DESKTOP_DEBUGGER_UNAVAILABLE']);
+const ATTEMPTS=3,WAIT_MS=30000;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // Automatic navigation already selected this store's target page. Each attempt
@@ -10,8 +11,8 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function collectReady(session,dataset,{now=Date.now,sleep=pause}={}){
   const wanted=dataset==='traffic'?['funnel']:['today','plans','orient'];
   const required=wanted[0];let last;
-  for(let attempt=1;attempt<=2;attempt++){
-    const started=now(),until=Math.min(session.deadline-5000,started+60000);
+  for(let attempt=1;attempt<=ATTEMPTS;attempt++){
+    const started=now(),until=Math.min(session.deadline-5000,started+WAIT_MS);
     let live=true,pageReady=false,identity=false,fatalError=null,lastError=null;
     const requests=new Map(),parts=new Set(),metrics={},reads=new Set(),tabs=new Set();
     // CDP can also stall. Bound each awaited call by the current attempt.
@@ -100,11 +101,11 @@ export async function collectReady(session,dataset,{now=Date.now,sleep=pause}={}
       // Reads have deadlines and cannot mutate any later attempt's buffers.
       await Promise.allSettled([...reads]);
     }
-    if(now()>=session.deadline-5000&&now()<started+60000){
+    if(now()>=session.deadline-5000&&now()<started+WAIT_MS){
       throw Object.assign(Error('DESKTOP_OPERATION_TIMEOUT'),{stage:session.stage||'page'});
     }
-    if(attempt===2||now()>=session.deadline-5000){
-      last.collectionFailure={attempts:attempt,wait_seconds:60,cause_code:/^[A-Z_]{1,64}$/.test(last.message)?last.message:'DESKTOP_PAGE_SCRIPT_FAILED'};
+    if(attempt===ATTEMPTS||now()>=session.deadline-5000){
+      last.collectionFailure={attempts:attempt,wait_seconds:WAIT_MS/1000,cause_code:/^[A-Z_]{1,64}$/.test(last.message)?last.message:'DESKTOP_PAGE_SCRIPT_FAILED'};
       last.stage=last.stage||session.stage||'response';throw last;
     }
   }

@@ -48,32 +48,37 @@ for(const dataset of ['traffic','promo']){
     assert.equal(result.collection.metrics[dataset==='traffic'?'poi_view_uv':'ad_cost'],0);
     assert.equal(f.stats().reloads,1);assert.ok(f.stats().clock<1000);assert.equal(f.session.network,null);
   });
-  test(`${dataset}: wait for real data until 59 seconds`,async()=>{
-    const f=fixture(dataset,{respond:t=>t>=59000,ready:t=>t>=58000});
+  test(`${dataset}: wait for real data until 29 seconds`,async()=>{
+    const f=fixture(dataset,{respond:t=>t>=29000,ready:t=>t>=28000});
     await collectReady(f.session,dataset,f.options);
-    assert.equal(f.stats().reloads,1);assert.ok(f.stats().clock>=59000&&f.stats().clock<60000);
+    assert.equal(f.stats().reloads,1);assert.ok(f.stats().clock>=29000&&f.stats().clock<30000);
   });
-  test(`${dataset}: refresh exactly once after 60 seconds then collect`,async()=>{
-    const f=fixture(dataset,{respond:(t,n)=>n===2&&t>=119000,ready:(t,n)=>n===2});
+  test(`${dataset}: refresh exactly once after 30 seconds then collect`,async()=>{
+    const f=fixture(dataset,{respond:(t,n)=>n===2&&t>=59000,ready:(t,n)=>n===2});
     await collectReady(f.session,dataset,f.options);
-    assert.equal(f.stats().reloads,2);assert.ok(f.stats().clock>=119000&&f.stats().clock<120000);
+    assert.equal(f.stats().reloads,2);assert.ok(f.stats().clock>=59000&&f.stats().clock<60000);
   });
-  test(`${dataset}: fail after two 60 second loading windows`,async()=>{
+  test(`${dataset}: second retry can succeed at 89 seconds`,async()=>{
+    const f=fixture(dataset,{respond:(t,n)=>n===3&&t>=89000,ready:(t,n)=>n===3});
+    await collectReady(f.session,dataset,f.options);
+    assert.equal(f.stats().reloads,3);assert.ok(f.stats().clock>=89000&&f.stats().clock<90000);
+  });
+  test(`${dataset}: fail after three 30 second loading windows`,async()=>{
     const f=fixture(dataset,{respond:()=>false,ready:()=>false});
     await assert.rejects(collectReady(f.session,dataset,f.options),e=>{
       assert.equal(e.message,'DESKTOP_PAGE_LOAD_TIMEOUT');
-      assert.deepEqual(e.collectionFailure,{attempts:2,wait_seconds:60,cause_code:'DESKTOP_PAGE_LOAD_TIMEOUT'});return true;
+      assert.deepEqual(e.collectionFailure,{attempts:3,wait_seconds:30,cause_code:'DESKTOP_PAGE_LOAD_TIMEOUT'});return true;
     });
-    assert.deepEqual(f.stats(),{clock:120000,reloads:2});assert.equal(f.session.network,null);
+    assert.deepEqual(f.stats(),{clock:90000,reloads:3});assert.equal(f.session.network,null);
   });
   test(`${dataset}: loaded page without data is a data timeout`,async()=>{
     const f=fixture(dataset,{respond:()=>false});
-    await assert.rejects(collectReady(f.session,dataset,f.options),e=>e.message==='COLLECTION_TIMEOUT'&&e.collectionFailure.attempts===2);
-    assert.deepEqual(f.stats(),{clock:120000,reloads:2});
+    await assert.rejects(collectReady(f.session,dataset,f.options),e=>e.message==='COLLECTION_TIMEOUT'&&e.collectionFailure.attempts===3);
+    assert.deepEqual(f.stats(),{clock:90000,reloads:3});
   });
   test(`${dataset}: late first-attempt response cannot supply the retry`,async()=>{
     const f=fixture(dataset,{respond:()=>false,onReload:({reloads,emit,handlers})=>{
-      if(reloads===2)emit(dataset==='traffic'?'funnel':'today',undefined,200,handlers[0]);
+      if(reloads>=2)for(const previous of handlers.slice(0,-1))emit(dataset==='traffic'?'funnel':'today',undefined,200,previous);
     }});
     await assert.rejects(collectReady(f.session,dataset,f.options),/COLLECTION_TIMEOUT/);
   });
@@ -82,11 +87,11 @@ test('optional promotion data missing retains required spending at deadline',asy
   const f=fixture('promo',{optional:false});
   const result=await collectReady(f.session,'promo',f.options);
   assert.deepEqual(result.collection.parts,['today']);assert.equal(result.collection.metrics.ad_cost,0);
-  assert.deepEqual(f.stats(),{clock:60000,reloads:1});
+  assert.deepEqual(f.stats(),{clock:30000,reloads:1});
 });
 test('incomplete traffic response retries then reports missing metric',async()=>{
   const f=fixture('traffic',{respond:()=>false,onReload:({emit})=>emit('funnel',{data:[{groupId:'total',indicators:[{index:'poi_view_uv',value:8}]}]})});
-  await assert.rejects(collectReady(f.session,'traffic',f.options),e=>e.message==='TRAFFIC_METRIC_MISSING'&&e.stage==='metrics'&&e.collectionFailure.attempts===2);
+  await assert.rejects(collectReady(f.session,'traffic',f.options),e=>e.message==='TRAFFIC_METRIC_MISSING'&&e.stage==='metrics'&&e.collectionFailure.attempts===3);
 });
 test('authentication and store mismatch stop without a refresh retry',async()=>{
   for(const code of ['STORE_MISMATCH','LOGIN_REQUIRED']){

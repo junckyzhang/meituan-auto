@@ -18,9 +18,11 @@ def collection_failure(value):
     """Persist only bounded retry metadata, never raw merchant responses or URLs."""
     if not isinstance(value, dict) or set(value) != {'attempts', 'wait_seconds', 'cause_code'}:
         return None
-    if type(value['attempts']) is not int or value['attempts'] not in (1, 2):
+    if type(value['attempts']) is not int or type(value['wait_seconds']) is not int:
         return None
-    if type(value['wait_seconds']) is not int or value['wait_seconds'] != 60:
+    # Accept old receipts/history during a rolling extension/connector update.
+    allowed = {30: (1, 2, 3), 60: (1, 2)}
+    if value['attempts'] not in allowed.get(value['wait_seconds'], ()):
         return None
     if not isinstance(value['cause_code'], str) or not re.fullmatch(r'[A-Z_]{1,64}', value['cause_code']):
         return None

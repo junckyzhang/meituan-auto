@@ -55,6 +55,14 @@ class SettlementTests(TestCase):
         self.assertEqual(scope['rows'].call_args.kwargs,{'report':'report','ws':'ws','store':'store'})
         return ready,writes,queries
 
+    def test_floor_skip_finishes_without_waiting_for_dispatch(self):
+        p=proposal()
+        p['decision']={'operation':'decrease','before':.5,'target':.4}
+        ready,writes,_=self.run_settlement(p)
+        self.assertTrue(ready)
+        self.assertEqual(writes[0][1]['reason'],'PLATFORM_MIN_BID')
+        self.assertIn("status='skipped'",writes[0][0])
+
     def test_queued_running_and_inflight_dispatch_block_but_terminal_commands_allow_send(self):
         for state in ('queued','running','succeeded','failed','cancelled',None):
             p=proposal();p.update(command_id='command',execution_status=state)

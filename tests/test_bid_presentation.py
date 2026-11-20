@@ -24,6 +24,19 @@ class BidPresentationTests(TestCase):
         self.assertIn('结果待核实',bid_summary({'execution_status':'failed','execution_error':'PROMOTION_RESULT_UNKNOWN'})[0])
         self.assertEqual(bid_summary({'execution_status':'failed','execution_error':'OTHER_ERROR'}),['调价失败：OTHER_ERROR'])
 
+    def test_popup_recognition_failure_does_not_claim_the_window_never_opened(self):
+        action={'operation':'decrease','execution_status':'failed','execution_error':'PROMOTION_DIALOG_NOT_FOUND'}
+        self.assertEqual(bid_summary(action),['调价失败：未识别到对应修改浮窗'])
+        self.assertEqual(bid_summary(dict(action,execution_error='PROMOTION_STEPPER_UNAVAILABLE')),
+                         ['调价失败：未找到金额加减按钮'])
+
+    def test_floor_is_a_short_non_execution_result(self):
+        now,report=observation(3,0,1,bid=.5)
+        decision=bid_decision(configuration('bidder',{'min_bid':.1}),report,now)
+        self.assertEqual(bid_summary(decision),['本次未调价：已达平台最低出价 0.50 元'])
+        self.assertEqual(bid_summary({'operation':'decrease','execution_status':'skipped',
+            'non_execution_reason':'PLATFORM_MIN_BID'}),['本次未调价：已达平台最低出价 0.50 元'])
+
     def test_broadcast_overlays_only_its_report_execution_and_preserves_persisted_table(self):
         tree=ast.parse(Path('backend/app/bid_presentation.py').read_text())
         fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='delivery_bid_actions')

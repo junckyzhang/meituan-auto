@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import socket
 import time
+import threading
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
@@ -26,6 +27,7 @@ from scripts.promotion_route import promo_page
 from backend.app.collection import COLLECTIONS, validate_snapshot, validate_identity_evidence, IDENTITY_STAGES, identity_diagnostic, collection_failure
 from scripts.identity_text import store_id_text
 from scripts.desktop_bridge import DesktopBridge
+from scripts.command_pool import CommandPool
 
 
 class BrowserError(Exception):
@@ -60,7 +62,7 @@ class Client:
         if url not in {"http://127.0.0.1:8000", "http://localhost:8000"}:
             raise ValueError("Only the local workbench on port 8000 is supported")
         self.url, self.token = url, token
-        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+        self.transport = threading.local()
         self.products_supported = True
         self.promotion_supported = True
 
@@ -68,7 +70,9 @@ class Client:
         request = Request(self.url + path, data=json.dumps(data).encode(), method="POST",
                           headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.token})
         try:
-            with self.opener.open(request, timeout=10) as response:
+            if not hasattr(self.transport, "opener"):
+                self.transport.opener = build_opener(ProxyHandler({}), NoRedirect())
+            with self.transport.opener.open(request, timeout=10) as response:
                 return json.load(response)
         except HTTPError as exc:
             # Do not echo headers, credentials, cookie values or raw server bodies.
@@ -390,6 +394,78 @@ async def execute_with_heartbeat(owner, command, heartbeat):
             await asyncio.gather(task,return_exceptions=True)
 
 
+async def complete_command(owner,client,host_id,command):
+    try:
+        result = await asyncio.wait_for(owner.execute(command),timeout=command_timeout(command['kind']))
+    except (BrowserError, ExistingChromeError, CollectionError) as exc:
+        result = {"error_code": str(exc)}
+        if getattr(exc, 'stage', None) in IDENTITY_STAGES:
+            result['error_stage'] = exc.stage
+        diagnostic = identity_diagnostic(getattr(exc, 'identity_diagnostic', None), command.get('external_store_id'))
+        if diagnostic:
+            result['identity_diagnostic'] = diagnostic
+        failure = collection_failure(getattr(exc, 'collection_failure', None))
+        if failure:
+            result['collection_failure'] = failure
+    except DomainError as exc:
+        result = {'error_code': exc.code}
+    except asyncio.TimeoutError:
+        result = {"error_code": "COLLECTION_TIMEOUT" if command["kind"] in COLLECTIONS else
+                  "DESKTOP_OPERATION_TIMEOUT" if command.get('source_directory') else "CHROME_OPERATION_FAILED"}
+    except Exception:
+        result = {"error_code": "CHROME_OPERATION_FAILED"}
+    result["lease_token"] = command["lease_token"]
+    if result.get('error_code'):
+        print("浏览器任务失败：" + command['kind'] + " · " + result['error_code'], flush=True)
+    for attempt in range(3):
+        try:
+            await asyncio.to_thread(client.post, "/local/browser/hosts/" + host_id + "/commands/" + command["id"] + "/complete", result)
+            break
+        except OSError:
+            if attempt==2: raise
+            await asyncio.sleep(2)
+
+
+async def serve_commands(owner,client,host_id,register,concurrency=2):
+    last_inventory=time.monotonic()
+    pool=CommandPool(concurrency)
+    try:
+        await asyncio.to_thread(register)
+        announced = False
+        while True:
+            command=None
+            try:
+                if time.monotonic() - last_inventory >= 5:
+                    await asyncio.to_thread(register)
+                    last_inventory = time.monotonic()
+                # Drain completed receipts; failures in one store do not strand another.
+                for outcome in await pool.drain():
+                    if isinstance(outcome, BrowserError):
+                        print("浏览器连接：" + str(outcome), flush=True)
+                        if str(outcome) in {"WORKBENCH_HTTP_401", "WORKBENCH_HTTP_403", "WORKBENCH_HTTP_404", "WORKBENCH_HTTP_422"}:
+                            raise outcome
+                    elif isinstance(outcome, BaseException):
+                        print("任务回执暂未确认，后台将按原任务核实状态；其他门店继续运行。", flush=True)
+                # Do not claim work without a slot: its server lease starts at claim.
+                command = await asyncio.to_thread(client.claim, host_id) if pool.available else None
+                if not announced:
+                    print("Chrome 连接程序已在线，任务领取接口正常，18765 端口已就绪。请在渠道门店点击「登录门店绑定」。", flush=True)
+                    print(f"不同门店并发上限：{pool.limit}；同一门店和 Chrome 资料串行执行。",flush=True)
+                    announced = True
+                if command:
+                    print("已领取浏览器任务：" + command['kind'] + " · " + command['id'], flush=True)
+                    pool.submit(command,lambda job:complete_command(owner,client,host_id,job))
+            except BrowserError as exc:
+                print("浏览器连接：" + str(exc), flush=True)
+                if str(exc) in {"WORKBENCH_HTTP_401", "WORKBENCH_HTTP_403", "WORKBENCH_HTTP_404", "WORKBENCH_HTTP_422"}:
+                    raise
+            except (OSError, TimeoutError):
+                print("工作台暂不可达，稍后重连。", flush=True)
+            await asyncio.sleep(.2 if command else 2)
+    finally:
+        await pool.close()
+
+
 async def run(args, root):
     try:
         profiles,rule_path = load_identity_profiles(args.identity_profiles,root)
@@ -418,61 +494,12 @@ async def run(args, root):
         payload={"host_id":host_id,"name":socket.gethostname()}
         if discovered is not None:payload['profiles']=discovered
         client.post("/local/browser/hosts/register",payload)
-    last_inventory = time.monotonic()
     async with async_playwright() as playwright:
         bridge = DesktopBridge(authorize_write=lambda command:client.post('/local/browser/hosts/'+host_id+'/commands/'+command['id']+'/permit-write',{'lease_token':command['lease_token']}))
         bridge.start()
         owner = ChromeOwner(playwright, root, profiles, rule_path, desktop_bridge=bridge)
         try:
-            await asyncio.to_thread(register)
-            announced = False
-            while True:
-                try:
-                    if time.monotonic() - last_inventory >= 5:
-                        await asyncio.to_thread(register)
-                        last_inventory = time.monotonic()
-                    command = await asyncio.to_thread(client.claim, host_id)
-                    if not announced:
-                        print("Chrome 连接程序已在线，任务领取接口正常，18765 端口已就绪。请在渠道门店点击「登录门店绑定」。", flush=True)
-                        announced = True
-                    if command:
-                        print("已领取浏览器任务：" + command['kind'] + " · " + command['id'], flush=True)
-                        try:
-                            result = await execute_with_heartbeat(owner,command,register)
-                        except (BrowserError, ExistingChromeError, CollectionError) as exc:
-                            result = {"error_code": str(exc)}
-                            if getattr(exc, 'stage', None) in IDENTITY_STAGES:
-                                result['error_stage'] = exc.stage
-                            diagnostic = identity_diagnostic(getattr(exc, 'identity_diagnostic', None), command.get('external_store_id'))
-                            if diagnostic:
-                                result['identity_diagnostic'] = diagnostic
-                            failure = collection_failure(getattr(exc, 'collection_failure', None))
-                            if failure:
-                                result['collection_failure'] = failure
-                        except DomainError as exc:
-                            result = {'error_code': exc.code}
-                        except asyncio.TimeoutError:
-                            result = {"error_code": "COLLECTION_TIMEOUT" if command["kind"] in COLLECTIONS else
-                                      "DESKTOP_OPERATION_TIMEOUT" if command.get('source_directory') else "CHROME_OPERATION_FAILED"}
-                        except Exception:
-                            result = {"error_code": "CHROME_OPERATION_FAILED"}
-                        result["lease_token"] = command["lease_token"]
-                        if result.get('error_code'):
-                            print("浏览器任务失败：" + command['kind'] + " · " + result['error_code'], flush=True)
-                        for attempt in range(3):
-                            try:
-                                await asyncio.to_thread(client.post, "/local/browser/hosts/" + host_id + "/commands/" + command["id"] + "/complete", result)
-                                break
-                            except OSError:
-                                if attempt==2: raise
-                                await asyncio.sleep(2)
-                except BrowserError as exc:
-                    print("浏览器连接：" + str(exc), flush=True)
-                    if str(exc) in {"WORKBENCH_HTTP_401", "WORKBENCH_HTTP_403", "WORKBENCH_HTTP_404", "WORKBENCH_HTTP_422"}:
-                        raise
-                except (OSError, TimeoutError):
-                    print("工作台暂不可达，稍后重连。", flush=True)
-                await asyncio.sleep(2)
+            await serve_commands(owner,client,host_id,register,args.concurrency)
         finally:
             try:
                 await owner.close()
@@ -486,6 +513,8 @@ def main():
     parser.add_argument("--data-root", type=Path, default=Path(__file__).resolve().parents[1] / ".local" / "chrome-host")
     parser.add_argument("--identity-profiles", help="Reviewed current-store DOM selectors, keyed by platform")
     parser.add_argument("--check-config", action="store_true", help="Check identity rules without credentials, browser launch or service access")
+    parser.add_argument("--concurrency", type=int, choices=range(1,9), default=2,
+                        help="同时执行的门店任务数（1–8，默认 2）；同一门店/Chrome 资料保持串行")
     args = parser.parse_args()
     if args.check_config:
         try:

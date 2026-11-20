@@ -79,6 +79,13 @@ class PromotionExecution:
                     return self.browser.get(actor,str(proposal['command_id']))
                 if proposal['status']!='suggested':
                     raise DomainError('PROMOTION_FINALIZED','本轮已确认不执行，请重新采集分析',409)
+                from backend.app.agent_policy import at_platform_bid_floor
+                if automatic and at_platform_bid_floor(proposal['decision']):
+                    execute(c,"""UPDATE promotion_proposals SET status='skipped',
+                        decision=jsonb_set(decision,'{non_execution_reason}',to_jsonb(CAST(:reason AS text)))
+                        WHERE id=:id AND command_id IS NULL AND status='suggested'""",
+                        id=proposal['id'],reason='PLATFORM_MIN_BID')
+                    return {'id':proposal['id'],'status':'skipped','non_execution_reason':'PLATFORM_MIN_BID'}
                 # One proposal has one execution identity, even across repeated clicks.
                 request_id=str(uuid5(NAMESPACE_URL,'promotion-proposal:'+str(proposal['id'])))
                 payload={'field':'base_bid','target':proposal['decision']['target'],

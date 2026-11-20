@@ -110,9 +110,9 @@ class Element{
     const all=this.children.flatMap(n=>[n,...n.querySelectorAll('*')]);
     return all.filter(n=>selector.split(',').some(s=>match(n,s.trim())));
   }
-  click(){this.onclick?.();}
+  click(){this.onclick?.();this.parentElement?.click();}
 }
-function domFixture({field='base_bid',amount='1.70元',combined=false,duplicateRow=false,duplicateSave=false,wrongDialog=false,stepper=false,readonly=false,roleSave=false}={}){
+function domFixture({field='base_bid',amount='1.70元',combined=false,duplicateRow=false,duplicateSave=false,wrongDialog=false,stepper=field==='base_bid',readonly=false,roleSave=false}={}){
   const clicked=[];
   globalThis.getComputedStyle=()=>({visibility:'visible',display:'block'});
   const label=field==='base_bid'?'推广出价':'每日预算';
@@ -120,8 +120,9 @@ function domFixture({field='base_bid',amount='1.70元',combined=false,duplicateR
   globalThis.HTMLInputElement=function(){};
   Object.defineProperty(HTMLInputElement.prototype,'value',{set(value){this.value=value;}});
   const save=new Element(roleSave?'div':'button','保存',roleSave?{role:'button'}:{});save.onclick=()=>clicked.push('save');
-  const plus=new Element('button','+',{class:'isomor-stepper-plus-side-r'});plus.onclick=()=>{clicked.push('plus');input.value='1.8';};
-  const dialog=new Element('div',wrongDialog?'修改其他设置':'修改'+label,{role:'dialog'},[input,save,...(duplicateSave?[new Element('button','确认')]:[]),...(stepper?[plus]:[])]);
+  const plus=new Element('button','+',{class:'isomor-stepper-plus-side-r'});plus.onclick=()=>{clicked.push('plus');input.value=(parseFloat(input.value)+.1).toFixed(2);};
+  const minus=new Element('button','−',{class:'isomor-stepper-plus-side-l'});minus.onclick=()=>{clicked.push('minus');input.value=(parseFloat(input.value)-.1).toFixed(2);};
+  const dialog=new Element('div',wrongDialog?'修改其他设置':'修改'+label,{role:'dialog'},[input,save,...(duplicateSave?[new Element('button','确认')]:[]),...(stepper?[minus,plus]:[])]);
   function makeRow(rowLabel=label,rowAmount=amount){
     const arrow=new Element('i','>',{class:'arrow-right'});arrow.onclick=()=>clicked.push('open');
     return new Element('div','',{},combined?[new Element('span',rowLabel+rowAmount),arrow]:
@@ -135,8 +136,8 @@ function domFixture({field='base_bid',amount='1.70元',combined=false,duplicateR
 test('DOM edit targets the amount arrow and saves only the matching single popup input',()=>{
   const {clicked,input}=domFixture();
   assert.deepEqual(promotionDOM({action:'open',field:'base_bid'}),{value:1.7});assert.deepEqual(clicked,['open']);
-  assert.deepEqual(promotionDOM({action:'set',field:'base_bid',target:1.8}),{set:true});assert.equal(input.value,'1.80');
-  assert.deepEqual(promotionDOM({action:'save',field:'base_bid',target:1.8}),{submitted:true});assert.deepEqual(clicked,['open','save']);
+  assert.deepEqual(promotionDOM({action:'set',field:'base_bid',target:1.8}),{stepped:true,value:1.7});assert.equal(input.value,'1.80');
+  assert.deepEqual(promotionDOM({action:'save',field:'base_bid',target:1.8}),{submitted:true});assert.deepEqual(clicked,['open','plus','save']);
 });
 test('DOM rejects ambiguous arrows/saves, wrong field popup and unaccepted input value',()=>{
   let f=domFixture({duplicateRow:true});assert.equal(promotionDOM({action:'open',field:'base_bid'}).error,'PROMOTION_ENTRY_AMBIGUOUS');assert.deepEqual(f.clicked,[]);
@@ -151,10 +152,11 @@ test('budget 80 and bid 0.5 rows accept unitless amounts and unit-suffixed popup
     assert.deepEqual(promotionDOM({action:'probe',field}),{rows:1,dialogs:1,tab:0});
     assert.deepEqual(promotionDOM({action:'open',field}),{value:field==='base_bid'?.5:80});
     assert.deepEqual(promotionDOM({action:'editor',field}),{value:field==='base_bid'?.5:80});
-    assert.deepEqual(promotionDOM({action:'set',field,target}),{set:true});
+    const changed=promotionDOM({action:'set',field,target});
+    assert.equal(field==='base_bid'?changed.stepped:changed.set,true);
     assert.equal(input.value,target.toFixed(2));
     assert.deepEqual(promotionDOM({action:'save',field,target}),{submitted:true});
-    assert.deepEqual(clicked,['open','save']); // Editable bid uses direct entry, not +/-.
+    assert.deepEqual(clicked,field==='base_bid'?['open','plus','save']:['open','save']); // Bid always uses +/-, budget remains editable.
   }
 });
 test('readonly legacy input retains stepper and a nested popup keeps its sibling save footer',()=>{
@@ -218,4 +220,181 @@ test('cross-origin session frame roots retain the parent link and visibility is 
   assert.equal(await session.frameVisible(frame),false);
   session.send=async(method,...args)=>method==='Runtime.callFunctionOn'?{result:{value:false}}:send(method,...args);
   assert.equal(await session.frameVisible(frame),false);
+});
+
+test('custom Save Settings control clicks once and closes the matching bid or budget popup',()=>{
+  for(const field of ['base_bid','daily_budget']){
+    const f=domFixture({field});
+    const text=new Element('span','保存 设置');
+    const save=new Element('div','',{class:'save-settings'},[text]);
+    save.onclick=()=>{f.clicked.push('save-settings');f.dialog.hidden=true;f.input.hidden=true;save.hidden=true;text.hidden=true;};
+    f.dialog.children=[f.input,save];save.parentElement=f.dialog;
+    assert.deepEqual(promotionDOM({action:'save',field,target:1.7}),{submitted:true});
+    assert.deepEqual(f.clicked,['save-settings']);
+    assert.deepEqual(promotionDOM({action:'closed',field}),{closed:true});
+  }
+});
+test('disabled custom save cannot submit and a loading popup is not considered closed',()=>{
+  const f=domFixture();
+  const save=new Element('div','保存设置',{class:'button-disabled'});
+  save.onclick=()=>assert.fail('disabled save must not click');
+  f.dialog.children=[f.input,save];
+  assert.equal(promotionDOM({action:'save',field:'base_bid',target:1.7}).error,'PROMOTION_SAVE_AMBIGUOUS');
+  f.dialog.children=[save]; // the input can disappear while the request is pending
+  assert.deepEqual(promotionDOM({action:'closed',field:'base_bid'}),{closed:false});
+});
+test('close control is scoped to the matching popup and never selects Cancel or Save',()=>{
+  const f=domFixture();
+  const close=new Element('button','',{ 'aria-label':'关闭' });
+  close.onclick=()=>f.clicked.push('close');
+  const cancel=new Element('button','取消');cancel.onclick=()=>assert.fail('not cancel');
+  f.dialog.children.push(close,cancel);
+  assert.deepEqual(promotionDOM({action:'close',field:'base_bid'}),{closing:true});
+  assert.deepEqual(f.clicked,['close']);
+  f.dialog.children.push(new Element('button','×'));
+  assert.equal(promotionDOM({action:'close',field:'base_bid'}).error,'PROMOTION_CLOSE_UNAVAILABLE');
+});
+test('persisting popup closes only after one save and fresh persisted readback',async()=>{
+  for(const field of ['base_bid','daily_budget']){
+    const {session,events}=fixture({field});const evaluate=session.evaluate;
+    let closed=false;
+    // End the optional popup wait after its first observation in this test.
+    session.deadline=Date.now()+10001;
+    session.evaluate=async(frame,fn,args)=>{
+      if(args.action==='closed'){events.push('closed');return {closed};}
+      if(args.action==='close'){
+        events.push('close');closed=true;
+        assert.ok(events.lastIndexOf('read')>events.lastIndexOf('reload'));
+        return {closing:true};
+      }
+      return evaluate(frame,fn,args);
+    };
+    const result=await executePromotion(session);
+    assert.equal(result.promotion_result.after,1.8);
+    assert.equal(events.filter(x=>x==='save').length,1);
+    assert.equal(events.filter(x=>x==='permit').length,1);
+    assert.ok(events.indexOf('close')>events.indexOf('save'));
+    assert.equal(events.filter(x=>x==='close').length,1);
+  }
+});
+test('failed save readback never closes popup or repeats Save Settings',async()=>{
+  const {session,events}=fixture();const evaluate=session.evaluate;
+  session.deadline=Date.now()+10001;
+  session.evaluate=async(frame,fn,args)=>{
+    if(args.action==='closed')return {closed:false};
+    if(args.action==='read'&&events.includes('save'))return {value:1.7};
+    if(args.action==='close')assert.fail('cannot close before persisted amount is confirmed');
+    return evaluate(frame,fn,args);
+  };
+  await assert.rejects(executePromotion(session),/PROMOTION_RESULT_UNKNOWN/);
+  assert.equal(events.filter(x=>x==='save').length,1);
+});
+
+test('save text inside a disabled native button cannot bypass its disabled state',()=>{
+  const f=domFixture();const text=new Element('span','保存设置');
+  const save=new Element('button','',{},[text]);save.disabled=true;
+  save.onclick=()=>assert.fail('disabled ancestor must prevent click');
+  f.dialog.children=[f.input,save];save.parentElement=f.dialog;
+  assert.equal(promotionDOM({action:'save',field:'base_bid',target:1.7}).error,'PROMOTION_SAVE_AMBIGUOUS');
+});
+
+function entryBidPopup({amount=.7,staticAmount=false,custom=false,disabledMinus=false}={}){
+  const f=domFixture({amount:amount+'元'});
+  f.dialog.text='每次进店出价';
+  if(custom)f.dialog.attrs={class:'merchant-price-settings'};
+  const display=staticAmount?new Element('span',amount+'元'):f.input;
+  if(!staticAmount){
+    display.readOnly=false; // The platform may omit readonly but still reject direct entry.
+    display.dispatchEvent=()=>assert.fail('bid amount must not be filled directly');
+  }
+  const value=()=>parseFloat(staticAmount?display.text:display.value);
+  const setValue=n=>{if(staticAmount)display.text=n.toFixed(2)+'元';else display.value=n.toFixed(2)+'元';};
+  const minusIcon=new Element('span','−'),plusIcon=new Element('span','+');
+  const minus=new Element('div','',{role:'button',class:disabledMinus?'step-disabled':''},[minusIcon]);
+  const plus=new Element('div','',{role:'button'},[plusIcon]);
+  minus.onclick=()=>{f.clicked.push('minus');setValue(value()-.1);};
+  plus.onclick=()=>{f.clicked.push('plus');setValue(value()+.1);};
+  const stepper=new Element('div','',{class:'price-stepper'},[minus,display,plus]);
+  const title=new Element('span','每次进店出价');f.dialog.text='';
+  const save=new Element('button','保存设置');save.onclick=()=>f.clicked.push('save');
+  f.dialog.children=[title,stepper,save];for(const node of f.dialog.children)node.parentElement=f.dialog;
+  return {...f,display,minus,plus,stepper,save,value,setValue};
+}
+
+test('each-entry bid label discovers input and static +/- popups without relying on readonly or modal class',()=>{
+  for(const staticAmount of [false,true])for(const custom of [false,true]){
+    const f=entryBidPopup({staticAmount,custom});
+    assert.equal(promotionDOM({action:'probe',field:'base_bid'}).dialogs,1);
+    assert.deepEqual(promotionDOM({action:'editor',field:'base_bid'}),{value:.7});
+    assert.deepEqual(promotionDOM({action:'set',field:'base_bid',target:.6}),{stepped:true,value:.7});
+    assert.equal(f.value(),.6);assert.deepEqual(f.clicked,['minus']);
+    assert.deepEqual(promotionDOM({action:'set',field:'base_bid',target:.8}),{stepped:true,value:.6});
+    assert.equal(f.value(),.7);assert.deepEqual(f.clicked,['minus','plus']);
+  }
+});
+test('disabled minus and target below 0.5 cannot change or save the bid',()=>{
+  let f=entryBidPopup({disabledMinus:true});
+  assert.equal(promotionDOM({action:'set',field:'base_bid',target:.6}).error,'PROMOTION_AMOUNT_OUT_OF_RANGE');
+  assert.deepEqual(f.clicked,[]);
+  f=entryBidPopup({amount:.5,staticAmount:true});
+  assert.equal(promotionDOM({action:'set',field:'base_bid',target:.4}).error,'PROMOTION_AMOUNT_OUT_OF_RANGE');
+  assert.deepEqual(f.clicked,[]);
+});
+test('multiple amount steppers are not guessed and missing +/- never falls back to assigning bid input',()=>{
+  let f=entryBidPopup();
+  const extra=new Element('div','',{},[new Element('button','−'),new Element('span','0.9元'),new Element('button','+')]);
+  f.dialog.children.push(extra);extra.parentElement=f.dialog;
+  assert.equal(promotionDOM({action:'editor',field:'base_bid'}).error,'PROMOTION_INPUT_AMBIGUOUS');
+  assert.deepEqual(f.clicked,[]);
+  f=domFixture({stepper:false});
+  assert.equal(promotionDOM({action:'set',field:'base_bid',target:1.8}).error,'PROMOTION_STEPPER_UNAVAILABLE');
+  assert.equal(f.input.value,'1.70元');assert.deepEqual(f.clicked,[]);
+});
+test('full real DOM flow clicks minus or plus to target then saves once, closes and reloads',async()=>{
+  for(const [target,button] of [[.5,'minus'],[.9,'plus']]){
+    const f=entryBidPopup({staticAmount:true,custom:true});
+    const {session,events}=fixture({before:.7,target});
+    let persisted=.7,shown=false;
+    const show=value=>{shown=value;for(const node of [f.dialog,...f.dialog.querySelectorAll('*')])node.hidden=!value;};
+    show(false);
+    f.row.querySelectorAll('i')[0].onclick=()=>{f.clicked.push('open');show(true);};
+    f.save.onclick=()=>{f.clicked.push('save');persisted=f.value();show(false);};
+    session.reload=async()=>{events.push('reload');f.row.children[1].text=persisted+'元';show(false);};
+    session.evaluate=async(frame,fn,args)=>{events.push(args.action);return fn(args);};
+    const result=await executePromotion(session);
+    assert.equal(result.promotion_result.after,target);
+    assert.deepEqual(f.clicked,['open',button,button,'save']);
+    assert.equal(shown,false);assert.equal(events.filter(e=>e==='permit').length,1);
+    assert.ok(events.lastIndexOf('read')>events.lastIndexOf('reload'));
+  }
+});
+test('asynchronous stepper updates are awaited without repeated clicks',async()=>{
+  const {session,events}=fixture({before:.7,target:.5});const original=session.evaluate;
+  let value=.7,pending=null,reads=0,clicks=0;
+  session.evaluate=async(frame,fn,args)=>{
+    if(args.action==='set'){
+      assert.equal(pending,null);pending=Number((value-.1).toFixed(2));reads=0;clicks++;
+      return {stepped:true,value};
+    }
+    if(args.action==='editor'){
+      if(pending!==null&&++reads>=3){value=pending;pending=null;}
+      return {value};
+    }
+    if(args.action==='save'){assert.equal(value,.5);events.push('save');return {submitted:true};}
+    if(args.action==='read'&&events.includes('save'))return {value};
+    return original(frame,fn,args);
+  };
+  const result=await executePromotion(session);
+  assert.equal(result.promotion_result.after,.5);assert.equal(clicks,2);
+  assert.equal(events.filter(x=>x==='save').length,1);
+});
+test('overshooting the target stops without saving or reversing the stepper',async()=>{
+  const {session,events}=fixture({before:.7,target:.65});const original=session.evaluate;let clicked=false;
+  session.evaluate=async(frame,fn,args)=>{
+    if(args.action==='set'){assert.equal(clicked,false);clicked=true;return {stepped:true,value:.7};}
+    if(args.action==='editor')return {value:clicked?.6:.7};
+    return original(frame,fn,args);
+  };
+  await assert.rejects(executePromotion(session),/PROMOTION_AMOUNT_OUT_OF_RANGE/);
+  assert.equal(clicked,true);assert.ok(!events.includes('save'));assert.ok(!events.includes('permit'));
 });

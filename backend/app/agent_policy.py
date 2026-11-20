@@ -6,13 +6,15 @@ import math
 import re
 from backend.app.domain import DomainError
 
+MIN_PROMOTION_BID = 0.5
+
 REPORTS = ('traffic_halfhour', 'business_daily', 'inventory_daily', 'promotion_action')
 DEFAULTS = {
     'analyst': {'note': '', 'enabled': False, 'interval_minutes': 30, 'products_time': '23:30', 'daily_time': '23:55'},
     'manager': {'note': '', 'enabled': False, 'subscriptions': list(REPORTS),
                 'broadcast_start':'00:00','broadcast_end':'00:00'},
     'bidder': {'note': '', 'enabled': False, 'mode': 'suggest', 'plan_id': '', 'base_bid': 1.0,
-               'min_bid': 0.1, 'max_bid': 5.0, 'step': 0.1, 'max_cpc': 2.0,
+               'min_bid': MIN_PROMOTION_BID, 'max_bid': 5.0, 'step': 0.1, 'max_cpc': 2.0,
                'min_clicks': 20, 'target_clicks': 30, 'cooldown_minutes': 60,
                'daily_limit': 6, 'max_age_minutes': 40, 'daily_budget': 100.0,
                'store_budget_cap': 100.0, 'budget_time': '00:00', 'targeting': [],
@@ -22,6 +24,12 @@ DEFAULTS = {
 
 def valid_number(value):
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def at_platform_bid_floor(decision):
+    before,target=decision.get('before'),decision.get('target')
+    return (decision.get('operation')=='decrease' and valid_number(before) and valid_number(target)
+            and 0<before<=MIN_PROMOTION_BID and target<before)
 
 
 def configuration(kind, value):
@@ -141,8 +149,13 @@ def bid_decision(cfg, report, now, last_action=None, daily_count=0):
         direction=-1;reason='spend_without_orders'
     elif cpo is not None and cpo>=cfg['decrease_cpo']:
         direction=-1;reason='order_cost_above_limit'
-    target = round(min(cfg['max_bid'], max(cfg['min_bid'], bid+direction*cfg['step'])), 2)
-    if direction and target==bid:reason='bid_limit'
+    # Existing saved configs can still contain the former 0.1 minimum.
+    # The platform floor always wins; a hold must never become an increase.
+    minimum=max(MIN_PROMOTION_BID,cfg['min_bid'])
+    target = round(min(cfg['max_bid'], max(minimum, bid+direction*cfg['step'])), 2) if direction else bid
+    if direction<0 and bid<=MIN_PROMOTION_BID:
+        target=bid;reason='platform_min_bid'
+    elif direction and target==bid:reason='bid_limit'
     condition=None
     if reason=='conversion_below_target':condition=f"进店转化率 {conversion:.2f}% < {cfg['conversion_rate']:g}%"
     elif reason=='conversion_and_cost_good':condition=f"转化率 {conversion:.2f}% ≥ {cfg['conversion_rate']:g}%、进店 {enters:g} ≥ {cfg['min_enter_users']:g} 人、单均成本 {cpo:.2f} < {cfg['increase_cpo']:g} 元"

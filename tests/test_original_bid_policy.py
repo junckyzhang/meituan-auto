@@ -87,8 +87,37 @@ class OriginalBidPolicyTests(TestCase):
         self.assertEqual(bid_decision(cfg,report,now)['operation'],'hold')
         now,report=observation(0,0,6)
         self.assertEqual(bid_decision(cfg,report,now)['target'],1.5)
-        now,report=observation(3,0,1,bid=.1)
+        now,report=observation(3,0,1,bid=.5)
+        self.assertEqual(bid_decision(cfg,report,now)['reason'],'platform_min_bid')
+
+
+    def test_platform_minimum_skips_all_decrease_conditions_even_with_old_config(self):
+        for values in ({},{'min_bid':.1}):
+            cfg=configuration('bidder',values)
+            for enters,orders,cost in [(3,0,1),(0,0,4),(3,1,4)]:
+                with self.subTest(config=values,enters=enters,orders=orders,cost=cost):
+                    now,report=observation(enters,orders,cost,bid=.5)
+                    decision=bid_decision(cfg,report,now)
+                    self.assertEqual(decision['operation'],'hold')
+                    self.assertEqual(decision['reason'],'platform_min_bid')
+                    self.assertEqual(decision['target'],.5)
+                    self.assertNotIn('condition',decision)
+
+    def test_floor_still_allows_increases_and_decreases_stop_at_floor(self):
+        cfg=configuration('bidder',{'min_bid':.1,'step':.2})
+        now,report=observation(3,1,1,bid=.5)
+        self.assertEqual(bid_decision(cfg,report,now)['target'],.7)
+        self.assertEqual(bid_decision(cfg,report,now)['operation'],'increase')
+        for bid in (.51,.6,.7):
+            now,report=observation(3,0,1,bid=bid)
+            decision=bid_decision(cfg,report,now)
+            self.assertEqual(decision['target'],.5)
+            self.assertEqual(decision['operation'],'decrease')
+        cfg['min_bid']=.8
+        now,report=observation(3,0,1,bid=.8)
         self.assertEqual(bid_decision(cfg,report,now)['reason'],'bid_limit')
+        now,report=observation(0,0,0,bid=1)
+        self.assertEqual(bid_decision(cfg,report,now)['target'],1)
 
     def test_missing_negative_and_unaligned_inputs_never_trigger_adjustment(self):
         cfg=configuration('bidder',{})

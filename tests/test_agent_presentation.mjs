@@ -389,3 +389,16 @@ test('manager waiting result is visible and finalized bidder cannot be executed 
   assert.match(root.text,/本次未调价：自动执行未开启/);
   assert.equal(historyRows(root)[0].querySelectorAll('button').length,0);
 });
+
+test('bidder floor skips are concise and expose no execution button',async()=>{
+  const root=dom();
+  await mountAgentHistory(root,{agent:{id:'bidder',kind:'bidder'},writable:true,selection:{},api:async()=>historyFixture([
+    {id:'floor-hold',record_type:'proposal',status:'skipped',execution_status:'skipped',decision:{operation:'hold',reason:'platform_min_bid',before:.5,target:.5}},
+    {id:'old-floor-proposal',record_type:'proposal',status:'skipped',execution_status:'skipped',decision:{operation:'decrease',before:.5,target:.4,non_execution_reason:'PLATFORM_MIN_BID'}}
+  ])});
+  for(const row of historyRows(root)){
+    assert.match(row.text,/本次未调价：已达平台最低出价 0.50 元/);
+    assert.doesNotMatch(row.text,/调价失败|执行中|0.40|降价建议/);
+    assert.equal(row.querySelectorAll('button').length,0);
+  }
+});

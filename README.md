@@ -1,20 +1,22 @@
 # 美团多门店 Agent 运营工作台
 
-最新版本：Chrome 扩展 **1.6.3**。本次提交包含多门店工作台、AI 店长 / AI 分析师 / AI 投手、Chrome 自动采集、飞书播报及对应设计文档。版本范围与验证状态见 [1.6.3 版本说明](docs/releases/1.6.3.md)。
+最新版本：Chrome 扩展 **1.6.6**，支持“每次进店出价”浮窗，通过加减按钮逐步调价后保存、关闭和回读，见 [业务更新记录](docs/agent-operations.md)。项目包含多门店工作台、AI 店长 / AI 分析师 / AI 投手、Chrome 自动采集、飞书播报及对应设计文档。版本范围与验证状态见 [1.6.6 版本说明](docs/releases/1.6.6.md)。
 
 - AI 店长：配置飞书机器人、播报窗口与立即播报，查看按日期筛选的推送记录。
 - AI 分析师：采集全店流量、推广和商品数据，生成时段报告、经营总结及库存采购建议，支持查看采集详情。
 - AI 投手：配置每日预算、推广出价及自动调价条件，自动打开推广操作页面、保存修改并回读核验；店长等待执行结果明确后播报。
 - 多门店：按工作区和渠道门店隔离数据、Chrome 绑定、报告和导出表。
 
-流量和推广页面统一等待最多 60 秒；未取得有效数据则刷新一次，再等待最多 60 秒。仍失败则继续其他采集任务，由店长播报本轮失败原因。手动和自动采集均刷新取数。
+不同 Chrome 资料绑定的门店默认最多两家同时采集，同店任务依次执行。重启连接程序生效，详见 [并行采集说明](docs/agent-collection.md)。
+
+流量和推广页面统一采用“等待最多 30 秒 → 刷新 → 再等最多 30 秒 → 再刷新 → 再等最多 30 秒”。仍失败则继续其他采集任务，由店长播报本轮失败原因。手动和自动采集均刷新取数。
 
 ## 启动与更新
 
 需要 Docker Desktop、Python 和已登录对应门店的 Chrome 资料。
 
 1. 在项目目录执行 `sh scripts/start_local.sh`，更新后台和工作台。
-2. 在各门店 Chrome 资料的 `chrome://extensions` 加载或重新加载 `chrome-extension` 目录，确认版本 **1.6.3**。
+2. 在各门店 Chrome 资料的 `chrome://extensions` 加载或重新加载 `chrome-extension` 目录，确认版本 **1.6.6**。
 3. 在另一终端执行 `sh scripts/start_browser.sh`；升级时先停止旧连接程序再启动。
 4. 打开 `http://127.0.0.1:8000`，配置门店与 Agent，保持连接程序运行。
 
@@ -27,6 +29,7 @@
 - [Agent 业务接入与更新记录](docs/agent-operations.md)
 - [分析师数据字段字典](docs/ai-analyst-data-dictionary.md)
 - [门店数据隔离检查](docs/store-isolation-review.md)
+- [Mac 熄屏持续运行方案](docs/screen-off-operation.md)
 - [基础服务](docs/b1/README.md)与 [画布实施说明](docs/b2/README.md)
 
 ## 原版独立脚本

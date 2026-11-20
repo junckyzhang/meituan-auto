@@ -83,6 +83,32 @@ class ExecutionRequestTests(TestCase):
         owner.browser.enqueue.assert_not_called()
 
 class AutomaticExecutionTests(TestCase):
+    def test_floor_hold_does_not_dispatch_and_old_proposal_is_finalized_without_browser(self):
+        from uuid import uuid5,NAMESPACE_URL
+        from backend.app.agent_policy import bid_decision
+        now,report=observation(3,0,1,bid=.5)
+        decision=bid_decision(configuration('bidder',{'min_bid':.1}),report,now)
+        agent={'id':str(uuid4()),'current_version':1,'created_by':'owner','workspace_id':'ws',
+               'timezone':'Asia/Shanghai','config':{'enabled':True,'mode':'auto','min_bid':.1},'kind':'bidder'}
+        proposal={'id':str(uuid4()),'command_id':None,'status':'suggested','config_version':1,'decision':decision}
+        owner=MagicMock()
+        get=Mock(side_effect=lambda c,sql,**k:proposal if 'promotion_proposals' in sql else {'id':'owner'})
+        advance=function('backend/app/promotion_execution.py','advance',{'configuration':configuration,'datetime':datetime,
+            'timezone':timezone,'ZoneInfo':__import__('zoneinfo').ZoneInfo,'one':get,'uuid4':uuid4})
+        advance(owner,agent);owner.request.assert_not_called()
+        # A pre-upgrade proposal must be finalized rather than enqueued below 0.5.
+        proposal['decision']={'operation':'decrease','before':.5,'target':.4}
+        owner.ops.agent.return_value=(agent,{'id':'store'},{'config':agent['config']})
+        writes=Mock()
+        request=function('backend/app/promotion_execution.py','_request',{'configuration':configuration,'identifier':identifier,
+            'DomainError':DomainError,'uuid5':uuid5,'NAMESPACE_URL':NAMESPACE_URL,'one':get,'execute':writes})
+        result=request(owner,{'id':'owner'},agent['id'],'proposal',str(uuid4()),1,proposal['id'],True)
+        self.assertEqual(result['status'],'skipped')
+        self.assertEqual(result['non_execution_reason'],'PLATFORM_MIN_BID')
+        owner.browser.enqueue.assert_not_called()
+        writes.assert_called_once()
+        self.assertEqual(writes.call_args.kwargs['reason'],'PLATFORM_MIN_BID')
+
     def test_latest_proposal_is_not_replayed_and_disabled_mode_does_not_dispatch(self):
         agent={'id':str(uuid4()),'current_version':1,'created_by':'owner','workspace_id':'ws','timezone':'Asia/Shanghai',
                'config':{'enabled':True,'mode':'auto'}}
