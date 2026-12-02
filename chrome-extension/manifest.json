@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "美团工作台 · 当前 Chrome 连接",
-  "version": "1.6.6",
+  "version": "1.7.29",
   "description": "在门店绑定的 Chrome 账号内自动打开目标页面、刷新采集，并执行已配置的推广任务。",
   "minimum_chrome_version": "125",
   "permissions": ["tabs", "storage", "debugger", "alarms"],

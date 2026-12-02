@@ -1,3 +1,4 @@
+import {collectOrders} from './orders.mjs';
 import {collectProducts} from './products.mjs';
 import {executePromotion} from './promotion-write.mjs';
 import {promotionDOM} from './promotion-dom.mjs';
@@ -317,6 +318,10 @@ export class DesktopSession{
       const tab=await chrome.tabs.get(this.tabId);
       await chrome.windows.update(tab.windowId,{focused:true});await chrome.tabs.update(this.tabId,{active:true});
       if(this.job.kind==='login')return {source_directory:this.job.source_directory};
+      if(this.job.kind==='agent.collect_orders'){
+        const result=await collectOrders(this);
+        return {...result,source_directory:this.job.source_directory,observed_store_id:result.identity_evidence.observed_store_id};
+      }
       if(this.job.automatic_navigation&&['agent.collect_traffic','agent.collect_promo'].includes(this.job.kind)){
         const {collection,identity_evidence}=await collectReady(this,this.job.kind.slice('agent.collect_'.length));
         // Route caching is optional; a cache failure must not discard collected data.
@@ -351,7 +356,11 @@ export class DesktopSession{
       if(['STORE_MISMATCH','PAGE_STORE_CHANGED','LOGIN_REQUIRED','MERCHANT_ROUTE_NOT_FOUND'].includes(error.message))await this.promotionEntry.clear().catch(()=>{});
       error.stage=error.stage||this.stage;throw error;
     }finally{
-      clearInterval(pulse);this.network=null;
+      clearInterval(pulse);await this.close();
+    }
+  }
+  async close(){
+      this.network=null;
       // Detach only. User tabs and windows stay open, including failure cases.
       if(this.attached){
         try{const frame=(await this.send('Page.getFrameTree')).frameTree.frame;await this.evaluate(frame,pageIdentityRegion,{action:'dispose'});}catch{/* document may have navigated or detached */}
@@ -361,6 +370,5 @@ export class DesktopSession{
       if(this.onDetach)chrome.debugger.onDetach.removeListener(this.onDetach);
       if(this.attached)await chrome.debugger.detach({tabId:this.tabId}).catch(()=>{});
       this.stopped=true;
-    }
   }
 }

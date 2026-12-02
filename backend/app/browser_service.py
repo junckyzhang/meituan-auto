@@ -170,6 +170,15 @@ class BrowserService:
                 if channel["platform"] != "meituan" or not agent or COLLECTIONS[kind] not in AGENT_COLLECTIONS.get(agent["kind"], []):
                     raise DomainError("CAPABILITY_UNAVAILABLE", "此 Agent 尚未支持该渠道的采集任务", 409)
             payload={}
+            if kind=='agent.collect_orders':
+                from zoneinfo import ZoneInfo
+                tz=one(c,'SELECT timezone FROM physical_stores WHERE id=:id',id=channel['physical_store_id'])['timezone']
+                today=datetime.now(ZoneInfo(tz)).date()
+                from datetime import date
+                target=date.fromisoformat(data.get('collection_date') or today.isoformat())
+                if target!=today:
+                    raise DomainError('ORDER_DATE_CHANGED','订单任务日期已过期',409)
+                payload={'target_date':target.isoformat(),'timezone':tz}
             if kind in PROMOTION_KINDS:
                 if channel['platform']!='meituan' or not agent or agent['kind']!='bidder' or not session.get('source_directory'):
                     raise DomainError('CAPABILITY_UNAVAILABLE','推广执行需要 AI 投手绑定已有 Chrome 门店账号',409)
@@ -196,7 +205,7 @@ class BrowserService:
         if not one(c, "SELECT id FROM chrome_hosts WHERE id=:id AND last_seen_at>now()-interval '45 seconds'", id=host_id):
             raise DomainError("BROWSER_OFFLINE", "本机 Chrome 连接程序未在线，请先运行 scripts/start_browser.sh", 409)
 
-    def agent_command(self, actor, agent_id, dataset=None, command_id=None, expected_config_version=None):
+    def agent_command(self, actor, agent_id, dataset=None, command_id=None, expected_config_version=None, collection_date=None):
         with self.engine.connect() as c:
             agent = one(c, "SELECT * FROM agent_instances WHERE workspace_id=:ws AND id=:id",
                         ws=actor["workspace_id"], id=identifier(agent_id))
@@ -206,7 +215,7 @@ class BrowserService:
             kind = "agent.collect_" + dataset
             if kind not in COLLECTIONS:
                 raise DomainError("CAPABILITY_UNAVAILABLE", "不支持此采集类型", 409)
-            return self.enqueue(actor, str(agent["channel_store_id"]), kind, {"command_id": command_id,"expected_config_version":expected_config_version}, agent_id=agent_id)
+            return self.enqueue(actor, str(agent["channel_store_id"]), kind, {"command_id": command_id,"expected_config_version":expected_config_version,"collection_date":collection_date}, agent_id=agent_id)
         return self.enqueue(actor, str(agent["channel_store_id"]), "agent.inspect", agent_id=agent_id)
 
     def authorize(self, c, command):
@@ -222,7 +231,7 @@ class BrowserService:
             validate_execution(c,command,channel)
         return channel, session
 
-    def claim(self, actor, host_id, supports_existing=False, supports_collection=False, supports_desktop=False, supports_response_identity=False, supports_page_header_identity=False, supports_products=False,supports_promotion_write=False):
+    def claim(self, actor, host_id, supports_existing=False, supports_collection=False, supports_desktop=False, supports_response_identity=False, supports_page_header_identity=False, supports_products=False,supports_promotion_write=False,supports_orders=False):
         with self.engine.begin() as c:
             actor = self.service.fresh_actor(c, actor)
             self.owned_host(c, actor, host_id)
@@ -248,6 +257,8 @@ class BrowserService:
             if session['source_directory'] and command['kind'] != 'login' and not supports_page_header_identity:
                 self.fail(c, command['id'], 'BROWSER_WORKER_UPDATE_REQUIRED')
                 return None
+            if command['kind'] == 'agent.collect_orders' and (not supports_orders or not session['source_directory']):
+                self.fail(c,command['id'],'BROWSER_WORKER_UPDATE_REQUIRED');return None
             if command['kind'] == 'agent.collect_products' and (not supports_products or not session['source_directory']):
                 self.fail(c, command['id'], 'BROWSER_WORKER_UPDATE_REQUIRED')
                 return None
@@ -263,6 +274,23 @@ class BrowserService:
 
     def fail(self, c, command_id, code):
         execute(c, "UPDATE browser_commands SET status='failed',error_code=CASE WHEN write_started_at IS NOT NULL THEN 'PROMOTION_RESULT_UNKNOWN' ELSE :code END,finished_at=now() WHERE id=:id", id=command_id, code=code)
+
+    def save_order_progress(self,actor,host_id,command_id,data):
+        from backend.app.orders import save_progress
+        with self.engine.begin() as c:
+            actor=self.service.fresh_actor(c,actor);self.service.lock_relations(c,actor['workspace_id'])
+            self.owned_host(c,actor,host_id)
+            command=one(c,'''SELECT b.* FROM browser_commands b JOIN chrome_profiles p ON p.id=b.chrome_profile_id
+                WHERE b.id=:id AND b.workspace_id=:ws AND p.host_id=:host FOR UPDATE OF b''',
+                id=identifier(command_id),ws=actor['workspace_id'],host=host_id)
+            if (not command or command['kind']!='agent.collect_orders' or command['status']!='running'
+                or str(command['lease_token'])!=data['lease_token'] or command['lease_until']<=datetime.now(timezone.utc)):
+                raise DomainError('BROWSER_LEASE_EXPIRED','浏览器任务已失效',409)
+            channel,session=self.authorize(c,command)
+            if session['source_directory']!=data['source_directory'] or channel['external_store_id']!=data['observed_store_id']:
+                raise DomainError('STORE_MISMATCH','订单进度所属门店与绑定不符',409)
+            save_progress(c,command,data)
+            return {'saved':True}
 
     def permit_write(self,actor,host_id,command_id,lease_token):
         with self.engine.begin() as c:
@@ -350,6 +378,13 @@ class BrowserService:
                     if data.get("observed_store_id") != channel["external_store_id"]:
                         raise DomainError("STORE_MISMATCH", "采集结果门店不符", 409)
                     snapshot = validate_snapshot(data.get("collection"), COLLECTIONS[command["kind"]], channel["external_store_id"])
+                    if snapshot['dataset']=='orders':
+                        from zoneinfo import ZoneInfo
+                        target=snapshot['metrics']['target_date']
+                        if target!=command['payload'].get('target_date'):
+                            raise DomainError('INVALID_ORDER_COLLECTION','订单日期与任务不一致',422)
+                        if target!=datetime.now(ZoneInfo(command['payload']['timezone'])).date().isoformat():
+                            raise DomainError('ORDER_DATE_CHANGED','仅允许保存当日订单，请重新发起采集',409)
                     if evidence and set(evidence['parts']) != set(snapshot['parts']):
                         raise DomainError('INVALID_IDENTITY_EVIDENCE', '门店证据与采集数据不一致', 422)
                 except DomainError as exc:
@@ -368,6 +403,13 @@ class BrowserService:
             if promotion_result is not None:result['promotion_result']=promotion_result
             success = command["kind"] == "login" or status == "ready"
             if snapshot is not None:
+                if snapshot['dataset']=='orders':
+                    from backend.app.orders import persist_orders
+                    try:snapshot=persist_orders(c,command,snapshot)
+                    except DomainError as exc:
+                        self.fail(c,command_id,exc.code);return {'status':'failed','error_code':exc.code}
+                if snapshot['dataset']=='orders':
+                    execute(c,'DELETE FROM order_collection_progress WHERE command_id=:id',id=command['id'])
                 execute(c, """INSERT INTO collection_snapshots(command_id,workspace_id,channel_store_id,cookie_id,agent_id,dataset,collected_at,snapshot)
                     VALUES(:id,:ws,:store,:cookie,:agent,:dataset,:collected,CAST(:snapshot AS jsonb))""",
                     id=command["id"], ws=command["workspace_id"], store=command["channel_store_id"], cookie=command["cookie_id"],

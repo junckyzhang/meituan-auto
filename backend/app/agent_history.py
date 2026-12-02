@@ -23,7 +23,7 @@ def cycle_detail(operations,actor,agent_id,cycle_id):
         report=one(c,'''SELECT id,kind,slot,created_at,content FROM agent_reports
             WHERE cycle_id=:cycle AND agent_id=:agent AND workspace_id=:ws AND channel_store_id=:store''',**params)
         timezone=one(c,'SELECT timezone FROM physical_stores WHERE id=:id',id=channel['physical_store_id'])['timezone']
-        datasets=('products',) if cycle['kind']=='inventory_daily' else ('traffic','promo')
+        datasets=('orders',) if cycle['kind']=='orders_daily' else ('products',) if cycle['kind']=='inventory_daily' else ('traffic','promo')
         collections=[]
         for dataset in datasets:
             existing=cycle['kind']=='business_daily'
@@ -36,7 +36,17 @@ def cycle_detail(operations,actor,agent_id,cycle_id):
                       AND s.workspace_id=:ws AND s.channel_store_id=:store AND s.dataset=:dataset
                     WHERE b.id=:command AND b.workspace_id=:ws AND b.channel_store_id=:store AND b.kind=:kind'''
                     +('' if existing else ' AND b.agent_id=:agent'),**params,command=identifier(str(command_id)),dataset=dataset,kind='agent.collect_'+dataset)
-            collections.append({'dataset':dataset,'source':'existing' if existing else 'current',
+            if dataset=='orders' and record and record['snapshot']:
+                from backend.app.orders import order_detail
+                record['snapshot']=order_detail(c,agent['workspace_id'],channel['id'],command_id,record['snapshot'])
+            progress=None
+            if dataset=='orders' and record and not record['snapshot']:
+                from backend.app.orders import PROGRESS_PHASES,progress_rows
+                records=progress_rows(c,agent['workspace_id'],channel['id'],command_id)
+                if records:
+                    progress={'date':records[0]['fields']['日期'],'orders':[
+                        dict(r,phase=PROGRESS_PHASES[r['phase']]) for r in records]}
+            collections.append({**({'progress':progress} if progress else {}),'dataset':dataset,'source':'existing' if existing else 'current',
                 'command':{k:record[k] for k in ('id','kind','status','error_code','error_stage','created_at','finished_at')} if record else None,
                 'collected_at':record['collected_at'] if record else None,'snapshot':record['snapshot'] if record else None})
         return {'timezone':timezone,'cycle':{k:v for k,v in cycle.items() if k!='commands'},'collections':collections,'report':report}

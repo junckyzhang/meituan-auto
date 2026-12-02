@@ -30,6 +30,7 @@ def workbook_rows(snapshots, timezone_name):
     records=normalized_records(snapshots);series=HalfhourSeries(records,timezone_name)
     seen=set()
     for record in sorted(records,key=lambda r:(r['collected_at'],str(r.get('received_at','')),str(r['command_id']))):
+        if record['dataset']=='orders':continue
         if record.get('manual_sample') and record['dataset']!='products':continue
         snapshot=record['snapshot'];at=record['collected_at'].astimezone(ZoneInfo(timezone_name))
         end=at.replace(minute=at.minute//30*30,second=0,microsecond=0)
@@ -107,7 +108,7 @@ def export_workbook(service, actor, channel_id, data_root):
         channel=service.channel(c,actor,channel_id)
         parent=service.physical(c,actor,str(channel['physical_store_id']))
         execute(c,'SELECT pg_advisory_xact_lock(hashtextextended(:key,0))',key='collection-export:'+channel_id)
-        snapshots=rows(c,"""SELECT s.command_id,s.snapshot,s.received_at, EXISTS(SELECT 1 FROM agent_cycles mc WHERE mc.trigger_source='manual' AND mc.channel_store_id=s.channel_store_id AND mc.commands @> jsonb_build_object(s.dataset,s.command_id::text)) AS manual_sample FROM collection_snapshots s WHERE workspace_id=:ws AND channel_store_id=:store
+        snapshots=rows(c,"""SELECT s.command_id,s.snapshot,s.received_at, EXISTS(SELECT 1 FROM agent_cycles mc WHERE mc.trigger_source='manual' AND mc.channel_store_id=s.channel_store_id AND mc.commands @> jsonb_build_object(s.dataset,s.command_id::text)) AS manual_sample FROM collection_snapshots s WHERE workspace_id=:ws AND channel_store_id=:store AND dataset<>'orders'
             ORDER BY collected_at,received_at,command_id LIMIT 100001""",ws=actor['workspace_id'],store=channel_id)
         reports=rows(c,"""SELECT content->'table' AS data FROM agent_reports WHERE workspace_id=:ws AND channel_store_id=:store
             AND kind='traffic_halfhour' AND content ? 'table' ORDER BY slot,created_at,id LIMIT 100001""",ws=actor['workspace_id'],store=channel_id)

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mountAgentOperations as mountOperations} from '../frontend/assets/agent-operations.mjs';
 import {agentPresentation,operationsLoadError} from '../frontend/assets/agent-presentation.mjs';
 import {mountAgentHistory} from '../frontend/assets/agent-history.mjs';
+import {renderCollectionDetail} from '../frontend/assets/collection-detail.mjs';
 
 
 async function mountAgentOperations(root,options){
@@ -301,6 +302,23 @@ const collectionDetailFixture=()=>({timezone:'Asia/Shanghai',cycle:{id:'cycle-1'
   collections:[{dataset:'traffic',source:'current',command:{id:'traffic-1',status:'failed',error_code:'TRAFFIC_METRIC_MISSING',error_stage:'metrics'},snapshot:null},
     {dataset:'promo',source:'current',command:{id:'promo-1',status:'succeeded'},collected_at:'2026-11-19T06:01:00Z',snapshot:{quality:'complete',parts:['today','plans','orient'],metrics:{ad_cost:0,ad_click:0}}}],
   report:{created_at:'2026-11-19T06:02:00Z',content:{quality:'partial',workbook_state:'saved',window_start:'2026-11-19T05:30:00Z',window_end:'2026-11-19T06:01:00Z',table:{ad_cost:0,ad_cost_interval:0,paid_entry_share:0},notes:['测试说明']}}});
+test('order failures distinguish page reading from completeness checks including older receipts',()=>{
+  for(const [code,stage,message] of [
+    ['ORDER_LIST_INCOMPLETE','page','订单列表或取消列表未完整采集'],
+    ['ORDER_LIST_UNRECOGNIZED','page','筛选后未识别到订单卡片或明确的空列表'],
+    ['ORDER_LIST_STALLED','page','滚动或翻页后未读取到新订单'],
+    ['ORDER_SEQUENCE_GAP','metrics','中间订单序号有缺失'],
+    ['ORDER_COUNT_MISMATCH','metrics','已采集订单数量与页面总数不一致'],
+    ['ORDER_PAGE_REPEATED','metrics','翻页后读到了前页重复的订单'],
+    ['ORDER_CANCELLED_MISMATCH','metrics','取消列表中有订单未出现在已采集的全部订单中']
+  ]){
+    const root=dom(),data=collectionDetailFixture();data.cycle.kind='orders_daily';data.report=null;
+    data.collections=[{dataset:'orders',source:'current',command:{id:'orders-1',status:'failed',error_code:code,error_stage:stage},snapshot:null}];
+    renderCollectionDetail(root,data);
+    assert.ok(root.text.includes(message));assert.match(root.text,stage==='metrics'?/订单完整性核对/:/订单页面读取/);
+    assert.doesNotMatch(root.text,/页面加载/);
+  }
+});
 test('analyst detail loads on demand for read-only users and distinguishes failed collection from stored zero',async()=>{
   const root=dom(),calls=[];
   await mountAgentHistory(root,{agent:{id:'analyst',kind:'analyst'},writable:false,selection:{},api:async path=>{
@@ -400,5 +418,69 @@ test('bidder floor skips are concise and expose no execution button',async()=>{
     assert.match(row.text,/本次未调价：已达平台最低出价 0.50 元/);
     assert.doesNotMatch(row.text,/调价失败|执行中|0.40|降价建议/);
     assert.equal(row.querySelectorAll('button').length,0);
+  }
+});
+test('analyst order button creates an immediate order cycle and date export uses selected day',async()=>{
+  const root=dom(),calls=[],downloads=[];
+  await mountAgentOperations(root,{agent:{id:'a',kind:'analyst',relation_version:1},writable:true,admin:true,downloadOrders:async day=>downloads.push(day),api:async(path,method,body)=>{
+    calls.push({path,method,body});return path.endsWith('/cycles')?{id:'orders',state:'running'}:data('analyst');
+  }});
+  assert.match(root.text,/23:50/);
+  const orderButton=btn(root,'采集当日订单');
+  assert.equal(orderButton.className,'primary small');
+  assert.deepEqual(orderButton.parent.children.map(x=>x.textContent),['采集并分析当前时段','采集商品并生成库存建议','生成今日经营总结','采集当日订单']);
+  assert.ok(root.descendants().indexOf(orderButton)<root.descendants().findIndex(x=>x.tag==='form'));
+  await orderButton.events.click();
+  const submitted=calls.find(c=>c.path.endsWith('/cycles'));
+  assert.equal(submitted.body.kind,'orders_daily');assert.ok(submitted.body.request_id);
+  const date=root.descendants().find(x=>x.tag==='input'&&x.type==='date'&&!x.name);date.value='2026-11-25';
+  await btn(root,'下载本店订单表').events.click();assert.deepEqual(downloads,['2026-11-25']);
+});
+
+test('read-only analyst still shows order entry with a disabled action',async()=>{
+  const root=dom(),calls=[];
+  await mountAgentOperations(root,{agent:{id:'a',kind:'analyst'},writable:false,admin:false,api:async(path,method)=>{
+    if(method==='POST')calls.push(path);return data('analyst');
+  }});
+  assert.equal(btn(root,'采集当日订单').disabled,true);
+  assert.match(root.text,/当前门店为只读/);assert.deepEqual(calls,[]);
+});
+
+
+test('failed order task offers its own checkpoint workbook with partial rows',async()=>{
+  const root=dom(),data=collectionDetailFixture(),downloads=[];
+  data.cycle.kind='orders_daily';data.report=null;
+  data.collections=[{dataset:'orders',source:'current',snapshot:null,
+    command:{id:'orders-2',status:'failed',error_code:'ORDER_INCOME_DIALOG_LOST',error_stage:'page'},
+    progress:{date:'2026-11-26',orders:[{fields:{订单序号:'2',佣金:1.75},items:[],
+      phase:'正在读取收入明细',error_code:'ORDER_INCOME_DIALOG_LOST'}]}}];
+  await mountAgentHistory(root,{agent:{id:'analyst',kind:'analyst'},writable:false,selection:{},
+    downloadOrders:async(...args)=>downloads.push(args),
+    api:async path=>path.includes('/cycles/')?data:historyFixture([{...historyItems(0,1)[0],id:'cycle-1'}])});
+  await btn(root,'查看采集详情').events.click();
+  assert.match(root.text,/1.75/);
+  assert.match(root.text,/待核对/);
+  assert.doesNotMatch(root.text,/订单及取消列表已完整核对/);
+  await btn(root,'下载本次订单采集诊断表').events.click();
+  assert.deepEqual(downloads,[['2026-11-26','orders-2']]);
+});
+
+test('successful order history downloads the selected command, including a verified empty batch',async()=>{
+  for(const orders of [[],[{fields:{订单序号:'8'},items:[]}],undefined]){
+    const root=dom(),data=collectionDetailFixture(),downloads=[];
+    data.cycle.kind='orders_daily';data.report=null;
+    data.collections=[{dataset:'orders',source:'current',command:{id:'run-8',status:'succeeded'},
+      snapshot:{quality:'complete',metrics:{days:[{date:'2026-11-26',total:orders?.length??1,orders}]}}}];
+    await mountAgentHistory(root,{agent:{id:'analyst',kind:'analyst'},writable:false,selection:{},
+      downloadOrders:async(...args)=>downloads.push(args),
+      api:async path=>path.includes('/cycles/')?data:historyFixture([{...historyItems(0,1)[0],id:'cycle-1'}])});
+    await btn(root,'查看采集详情').events.click();
+    if(orders){
+      await btn(root,'下载本次采集订单表').events.click();
+      assert.deepEqual(downloads,[['2026-11-26','run-8','complete']]);
+    }else{
+      assert.match(root.text,/只保留了摘要/);
+      assert.doesNotMatch(root.text,/下载本次采集订单表/);
+    }
   }
 });

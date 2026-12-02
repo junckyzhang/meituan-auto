@@ -13,7 +13,8 @@ ROOT=Path(__file__).resolve().parents[1]
 PROBE=r'''
 import hashlib,json,sys
 from pathlib import Path
-from urllib.request import build_opener,ProxyHandler
+from urllib.error import HTTPError
+from urllib.request import build_opener,ProxyHandler,Request
 manifest=json.load(sys.stdin)
 failures=[]
 for name,digest in manifest['files'].items():
@@ -27,6 +28,14 @@ if manifest['web']:
             health=json.load(response)
         if health.get('status')!='ready' or health.get('schema')!=manifest['schema']:
             failures.append('database migration not current')
+        # An unauthenticated request to the live handler must stop at authentication.
+        probe=Request('http://127.0.0.1:8000/local/browser/hosts/probe/commands/probe/order-progress',
+                      data=b'{}',headers={'Content-Type':'application/json'})
+        try:
+            with opener.open(probe,timeout=5):
+                failures.append('order progress endpoint unexpectedly accepted unauthenticated request')
+        except HTTPError as error:
+            if error.code!=401:failures.append('order progress endpoint returned HTTP '+str(error.code))
         for name,digest in manifest['files'].items():
             if not name.startswith('frontend/'): continue
             route='/' if name=='frontend/index.html' else '/'+name[len('frontend/'):]

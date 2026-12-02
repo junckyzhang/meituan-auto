@@ -7,6 +7,7 @@ import {regionStorageKey} from '../chrome-extension/identity-region.mjs';
 import {prepareAutomationTab,automationTabKey,taskPage,DEFAULT_PROMO} from '../chrome-extension/automation-tab.mjs';
 import {promotionEntryStore} from '../chrome-extension/promotion-entry.mjs';
 import {PRODUCT_PAGE} from '../chrome-extension/products.mjs';
+import {SampleLease} from '../chrome-extension/order-sample-core.mjs';
 
 const promo=HOME+'#https://waimaieapp.meituan.com/ad/v1/rpc?bsid=test-only#/subapp/isomor_sg_onestop/pages/onestop/index';
 const job={id:'job',protocol:3,automatic_navigation:true,kind:'agent.collect_traffic',source_directory:'Profile 2',expected_store_id:'store-a'};
@@ -76,21 +77,23 @@ test('invalid routes and cancelled jobs cannot navigate and login redirects rema
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const workerSource=readFileSync(new URL('../chrome-extension/worker.js',import.meta.url),'utf8');
-async function worker(command=job){
+async function worker(command=job,{lease=null,checkpointResponse=null}={}){
   const f=fixture([{id:1,url:'https://example.com'}]);
+  if(lease)f.session.orderSampleLease=lease;
   Object.assign(f.local,{connection:{token:'test',source_directory:'Profile 2'},selectedTab:999});
   const sessions=[],requests=[];let delivered=false;
-  Object.assign(f.api,{runtime:{id:'extension'},alarms:{create:async()=>{},onAlarm:{addListener:()=>{}}},action:{setBadgeText:()=>{}}});
-  const context=vm.createContext({chrome:f.api,BASE,pairingNonce,prepareAutomationTab,regionStorageKey,
-    DesktopSession:class{constructor(tabId,job){sessions.push({tabId,job});}async run(){return {source_directory:'Profile 2',collection:{parts:['funnel'],metrics:{}}};}},
+  let listener;
+  Object.assign(f.api,{runtime:{id:'extension',getURL:path=>'chrome-extension://extension/'+path,onMessage:{addListener:fn=>{listener=fn;}}},alarms:{create:async()=>{},onAlarm:{addListener:()=>{}}},action:{setBadgeText:()=>{}}});
+  const context=vm.createContext({chrome:f.api,BASE,pairingNonce,prepareAutomationTab,regionStorageKey,SampleLease,
+    DesktopSession:class{constructor(tabId,job){sessions.push({tabId,job});}async run(){if(checkpointResponse)await this.saveOrderProgress({phase:'card',revision:1,order:{}});return {source_directory:'Profile 2',collection:{parts:['funnel'],metrics:{}}};}},
     AbortSignal:{timeout:()=>undefined},setTimeout:()=>1,clearTimeout:()=>{},
-    fetch:async(url,options)=>{requests.push([url,JSON.parse(options.body)]);return {ok:true,json:async()=>{
+    fetch:async(url,options)=>{requests.push([url,JSON.parse(options.body)]);if(url.endsWith('/order-progress')&&checkpointResponse)return checkpointResponse;return {ok:true,json:async()=>{
       if(url.endsWith('/poll')){if(delivered)return null;delivered=true;return command;}
       return {active:true,ok:true};
     }};}});
   vm.runInContext(workerSource.replace(/^import .*;$/gm,''),context);
   for(let i=0;i<5;i++)await flush();
-  return {...f,sessions,requests};
+  return {...f,sessions,requests,context,message:(message,sender)=>new Promise(resolve=>listener(message,sender,resolve))};
 }
 test('real worker dispatch automatically opens the task page despite obsolete selectedTab',async()=>{
   const f=await worker();assert.equal(f.sessions.length,1);
@@ -120,17 +123,49 @@ test('configured promotion route reaches execution but never appears in receipts
 
 const popupSource=readFileSync(new URL('../chrome-extension/popup.js',import.meta.url),'utf8');
 async function popup(state){
-  const elements=Object.fromEntries(['#status','#version','#collection-status'].map(id=>[id,{textContent:''}]));
-  const context=vm.createContext({document:{querySelector:id=>elements[id]},
-    chrome:{runtime:{getManifest:()=>({version:'1.6.0'})},storage:{local:{get:async()=>state}}}});
+  const elements=Object.fromEntries(['#status','#version','#collection-status','#order-sample'].map(id=>[id,{textContent:'',addEventListener(name,fn){this[name]=fn;}}]));
+  const context=vm.createContext({document:{querySelector:id=>elements[id]},crypto,
+    chrome:{runtime:{getManifest:()=>({version:'1.7.4'}),getURL:path=>'chrome-extension://extension/'+path},
+      tabs:{query:async()=>[{id:42}]},windows:{create:async value=>{elements.opened=value;}},storage:{local:{get:async()=>state}}}});
   vm.runInContext(popupSource,context);await flush();return elements;
 }
 test('popup explains automatic navigation and shows failures without confirmation controls',async()=>{
   const p=await popup({connection:{name:'测试店',source_directory:'Profile 2'},collectionSteps:{'agent.collect_promo':{
     state:'failed',error_code:'LOGIN_REQUIRED',stage:'page',at:'2026-11-19T04:00:00Z',storeId:'store-a'}}});
   assert.match(p['#status'].textContent,/无需选择标签页或人工核验确认/);
-  assert.match(p['#version'].textContent,/1.6.0/);
+  assert.match(p['#version'].textContent,/1.7.4/);
   assert.match(p['#collection-status'].textContent,/推广：LOGIN_REQUIRED/);
   const html=readFileSync(new URL('../chrome-extension/popup.html',import.meta.url),'utf8');
-  assert.doesNotMatch(html,/<button|<input/);
+  assert.equal((html.match(/<button/g)||[]).length,1);assert.match(html,/单笔订单演示/);assert.doesNotMatch(html,/<input/);
+  await p['#order-sample'].click();assert.match(p.opened.url,/order-sample.html\?tab=42&view=/);assert.equal(p.opened.type,'popup');
+});
+test('worker does not claim automated jobs during a demo and resumes after its lease expires',async()=>{
+  const f=await worker(job,{lease:{owner:'sample',id:'lease',until:Date.now()+30000}});
+  assert.equal(f.requests.length,0);assert.equal(f.sessions.length,0);
+  f.session.orderSampleLease.until=Date.now()-1;
+  await vm.runInContext('poll()',f.context);
+  assert.equal(f.sessions.length,1);assert.ok(f.requests.some(([url])=>url.endsWith('/complete')));
+});
+test('worker accepts demo acquisition only from its recorder page and requires ownership for release',async()=>{
+  const f=await worker(null);
+  const recorder={id:'extension',url:'chrome-extension://extension/order-sample.html?view=1',documentId:'doc1'};
+  const bad=await f.message({type:'order-sample:acquire'},{...recorder,url:'https://example.com'});assert.equal(bad.error,'ORDER_SAMPLE_EXPIRED');
+  const {lease}=await f.message({type:'order-sample:acquire'},recorder);assert.ok(lease.id);
+  const other=await f.message({type:'order-sample:release',id:lease.id},{...recorder,documentId:'doc2'});assert.equal(other.error,'ORDER_SAMPLE_EXPIRED');
+  const released=await f.message({type:'order-sample:release',id:lease.id},recorder);assert.equal(released.lease.released,true);
+});
+
+test('worker continues after a durable local progress receipt and reports the backup folder',async()=>{
+  const f=await worker({...job,kind:'agent.collect_orders'},{checkpointResponse:{ok:true,
+    json:async()=>({saved:false,local_file:'/private/test/订单-15.xlsx',cause:'ORDER_PROGRESS_API_UNAVAILABLE'})}});
+  assert.equal(f.local.lastCollection.error_code,null);
+  assert.equal(f.local.lastCollection.localProgress.folder,'/private/test');
+  assert.ok(f.requests.find(([url])=>url.endsWith('/complete'))[1].result.collection);
+});
+test('worker propagates an expired checkpoint lease without retrying or reporting collection success',async()=>{
+  const f=await worker({...job,kind:'agent.collect_orders'},{checkpointResponse:{ok:false,status:409,
+    json:async()=>({error:'BROWSER_LEASE_EXPIRED'})}});
+  assert.equal(f.local.lastCollection.error_code,'BROWSER_LEASE_EXPIRED');
+  assert.equal(f.requests.filter(([url])=>url.endsWith('/order-progress')).length,1);
+  assert.equal(f.requests.find(([url])=>url.endsWith('/complete'))[1].result.collection,undefined);
 });

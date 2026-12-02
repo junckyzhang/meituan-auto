@@ -8,7 +8,7 @@ const fmt=x=>x==null?'暂无数据':String(x);
 const time=x=>new Date(x).toLocaleString('zh-CN');
 function input(form,key,label,value,type='text',options){const box=el('label',null,'operations-field');box.append(el('span',label));const i=el(options?'select':'input');if(options){for(const [v,t] of options){const o=el('option',t);o.value=v;i.append(o);}i.value=value;}else{i.type=type;if(type==='checkbox')i.checked=!!value;else i.value=value??'';if(type==='number')i.step='any';}i.name=key;box.append(i);form.append(box);return i;}
 function fieldValue(form,key){const i=form.elements.namedItem(key);return i.type==='checkbox'?i.checked:i.type==='number'?Number(i.value):i.value;}
-export async function mountAgentOperations(container,{agent,api,writable,admin,onSaved=async()=>{}}){
+export async function mountAgentOperations(container,{agent,api,writable,admin,onSaved=async()=>{},downloadOrders}){
   if(!['manager','analyst','bidder'].includes(agent.kind))return;
   const section=el('section',null,'detail-section agent-operations');container.append(section);
   const title=agentPresentation[agent.kind].title;
@@ -23,10 +23,29 @@ export async function mountAgentOperations(container,{agent,api,writable,admin,o
     if(!section.isConnected)return;
     section.replaceChildren(el('h3',title),message);
     section.append(button('刷新业务状态',load));
+    if(agent.kind==='analyst'){
+      section.append(el('h4','手动任务'));
+      const actions=el('div',null,'actions');
+      for(const [kind,label] of [['traffic_halfhour','采集并分析当前时段'],['inventory_daily','采集商品并生成库存建议'],
+                                 ['business_daily','生成今日经营总结'],['orders_daily','采集当日订单']]){
+        const trigger=button(label,async()=>{
+          if(!writable)return;
+          const run=await api(`/local/agents/${agent.id}/cycles`,'POST',{kind,request_id:crypto.randomUUID()});
+          message.textContent=`手动任务已创建：${run.id} · ${statusNames[run.state]||run.state}${run.error_code?' · '+(run.error_code==='BROWSER_OFFLINE'?'浏览器连接程序离线，请运行 sh scripts/start_browser.sh 并保持窗口运行':run.error_code):''}。浏览器忙时排队执行，可刷新业务状态查看结果。`;
+          await load();
+        });
+        trigger.disabled=!writable;
+        if(kind==='orders_daily')trigger.className='primary small';
+        actions.append(trigger);
+      }
+      section.append(actions);
+      if(!writable)section.append(el('p','当前门店为只读，无法发起采集。','field-help'));
+    }
     const form=el('form',null,'operations-form');section.append(form);
     input(form,'enabled',agent.kind==='manager'?'启用自动播报':agent.kind==='analyst'?'启用固定半小时采集及每日分析':'启用自动策略评估',cfg.enabled,'checkbox');
     if(agent.kind==='analyst'){
       form.append(el('p','每小时整点和半点采集全店流量＋付费流量。手动和自动任务均刷新页面读取；时段净增使用同一天上一条有效采集值（不限手动或自动）。加工后落表交给店长播报，昨日及 7 日前对比使用起止时间匹配的窗口。','field-help'));
+      form.append(el('p',`订单数据采集：每天 23:50（${data.timezone||'Asia/Shanghai'}）采集当日已完成订单（含已收货的预约单），并核对取消订单；手动和自动采集成功后均覆盖本店当日数据，不重复存储。`,'field-help'));
       input(form,'products_time','每日商品采集时间',cfg.products_time,'time');input(form,'daily_time','每日经营总结时间',cfg.daily_time,'time');
       form.append(el('p','库存沿用原方案：剩余 ≤5 天预警，按 5 天提前期＋7 天周转估算补货。','field-help'));
     }
@@ -79,7 +98,11 @@ export async function mountAgentOperations(container,{agent,api,writable,admin,o
         section.append(button('执行推广出价修改',()=>executePromotion('base_bid')));
       }
     }
-    if(agent.kind==='analyst'&&writable){const actions=el('div',null,'actions');for(const [kind,title] of [['traffic_halfhour','采集并分析当前时段'],['inventory_daily','采集商品并生成库存建议'],['business_daily','生成今日经营总结']])actions.append(button(title,async()=>{const run=await api(`/local/agents/${agent.id}/cycles`,'POST',{kind,request_id:crypto.randomUUID()});message.textContent=`手动任务已创建：${run.id} · ${statusNames[run.state]||run.state}${run.error_code?' · '+run.error_code:''}。浏览器忙时排队执行，可刷新业务状态查看结果。`;await load();}));section.append(actions);}
+    if(agent.kind==='analyst'&&downloadOrders){
+      const row=el('div',null,'actions'),date=el('input');date.type='date';date.setAttribute('aria-label','订单数据日期');
+      const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:data.timezone||'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(p=>[p.type,p.value]));
+      date.value=`${p.year}-${p.month}-${p.day}`;row.append(date,button('下载本店订单表',()=>downloadOrders(date.value)));section.append(row);
+    }
     if(robots){
       if(writable){
         section.append(button('立即播报时段数据',async()=>{
@@ -92,7 +115,7 @@ export async function mountAgentOperations(container,{agent,api,writable,admin,o
       section.append(robots.root);
     }
     if(robots)robots.setTargets(data.targets);
-    await mountAgentHistory(section,{agent,api,writable,selection:historySelection,
+    await mountAgentHistory(section,{agent,api,writable,downloadOrders,selection:historySelection,
       onRetry:async id=>{await api(`/local/agents/${agent.id}/messages/${id}/retry`,'POST',{});await load();},
       onExecute:id=>executePromotion('proposal',id)});
 

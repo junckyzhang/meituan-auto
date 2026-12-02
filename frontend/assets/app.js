@@ -142,7 +142,7 @@ async function agentDetail(agent){
   if(datasets.length){
     const controls=el('div','actions');
     if(writable()&&!channel?.archived)for(const dataset of datasets){
-      const label=(gate.verify?'核验并启动':'启动')+({traffic:'全店流量采集',promo:'付费流量采集',products:'商品采集'}[dataset]);
+      const label=(gate.verify?'核验并启动':'启动')+({traffic:'全店流量采集',promo:'付费流量采集',products:'商品采集',orders:'订单数据采集'}[dataset]);
       const start=button(label,()=>operate(()=>startCollection(agent,dataset,message=>{operationStatus.textContent=message;})),'primary small');
       start.disabled=gate.blocked;start.title=gate.message;operationButtons.push(start);controls.append(start);
     }
@@ -152,14 +152,14 @@ async function agentDetail(agent){
   if(!presentation)connectionSection.open=true;
   if(!$('#detail-dialog').open)$('#detail-dialog').showModal();
   $('#detail-dialog').scrollTop=0;
-  await mountAgentOperations(operationsRoot,{agent,api,writable:writable()&&!channel?.archived&&!parent?.archived,admin:admin()&&!channel?.archived&&!parent?.archived,onSaved:async()=>{state.data=await api('/local/overview');}});
+  await mountAgentOperations(operationsRoot,{agent,api,downloadOrders:(...args)=>downloadOrders(channel.id,...args),writable:writable()&&!channel?.archived&&!parent?.archived,admin:admin()&&!channel?.archived&&!parent?.archived,onSaved:async()=>{state.data=await api('/local/overview');}});
   if(!contentBody.contains(operationsRoot)||presentation)return;
   const runs=append(el('section','detail-section'),el('h3','','最近运行'),el('p','muted','正在读取…'));body.append(runs);
   try{const list=await api(`/local/agents/${agent.id}/runs`);if(!runs.isConnected)return;runs.replaceChildren(el('h3','','最近运行'));if(!list.length)runs.append(el('p','muted','尚未运行'));for(const run of list)runs.append(append(el('div','row'),el('span','',`${collectionKindLabel(run.kind)} · ${new Date(run.created_at).toLocaleString('zh-CN')}`),badge(statuses[run.status]||run.status),button('查看结果',()=>collectionDetail(run.id,channel.id))));}
   catch(error){if(runs.isConnected)runs.append(el('p','error-text',error.message));}
 }
 
-function collectionKindLabel(kind){return {'agent.collect_traffic':'流量采集','agent.collect_promo':'付费流量采集','agent.collect_products':'商品采集','agent.inspect':'会话检查'}[kind]||kind;}
+function collectionKindLabel(kind){return {'agent.collect_traffic':'流量采集','agent.collect_promo':'付费流量采集','agent.collect_products':'商品采集','agent.collect_orders':'订单数据采集','agent.inspect':'会话检查'}[kind]||kind;}
 async function startCollection(agent,dataset,onStage=()=>{}){
   await ensureAgentSession(agent.id,api,waitBrowser,onStage);
   onStage('正在提交单次采集任务，结果将在门店归属确认后入库…');
@@ -185,9 +185,31 @@ async function collectionDetail(id,channelId){
     body.append(badge(snapshot.quality==='partial'?'部分指标已采集':'采集完成',snapshot.quality==='partial'?'warn':'good'),el('p','muted',`门店 ID ${snapshot.observed_store_id} · ${new Date(snapshot.collected_at).toLocaleString('zh-CN')}`));
     const names={poi_view_uv:'曝光人数',poi_enter_uv:'进店人数',poi_ord_uv:'下单人数',poi_view_enter_rate:'曝光→进店率（%）',poi_enter_ord_rate:'进店→下单率（%）',poi_view_ord_rate:'曝光→下单率（%）',ad_cost:'推广花费（元）',ad_show:'推广曝光量',ad_click:'推广进店量',ad_click_rate:'推广进店率（%）',ad_bid:'出价（元）',ad_orient_product:'商品定向加价（元）',ad_orient_other:'其他定向加价（元）',ad_cost_per_click:'人均进店成本（元）',ad_final_bid_range:'最终出价范围（元）',ad_order_roi:'推广花费/下单人数（非广告 ROI）'};
     if(snapshot.dataset==='products')body.append(el('p','',`已采集商品 ${snapshot.metrics.products.length} / ${snapshot.metrics.total}，页数 ${snapshot.metrics.pages}/${snapshot.metrics.expected_pages}；库存分析请在分析师的采集分析任务中查看。`));
+    if(snapshot.dataset==='orders'){
+      for(const day of snapshot.metrics.days)body.append(el('p','',`${day.date}：${day.total??day.orders?.length??0} 单，取消 ${day.invalid_count??day.cancelled_sequences?.length??0} 单`),button('下载 '+day.date+' 订单表',()=>downloadOrders(channelId,day.date)));
+      for(const error of snapshot.metrics.errors)body.append(el('p','error-text',`${error.date} 未完成：${error.code}`));
+      return;
+    }
     for(const [key,value] of Object.entries(snapshot.metrics).filter(([key])=>key!=='products'))body.append(append(el('div','row'),el('span','',names[key]||key),el('strong','',value==null?'未取得':String(value))));
     body.append(el('p','muted','结果已入库。下载时更新本店独立工作簿，保留原表列序；同一半小时槽保留首条记录，增量暂留空。'),button('下载本店采集表',()=>downloadCollection(channelId)));
   }
+}
+async function downloadOrders(channelId,day,commandId,kind){
+  const query=new URLSearchParams({day});
+  let path=`/local/channels/${channelId}/orders.xlsx`,filename=`orders_${day}.xlsx`;
+  if(kind==='complete'){
+    path=`/local/channels/${channelId}/order-collections/${encodeURIComponent(commandId)}/orders.xlsx`;
+    filename=`订单采集结果_${day}_${commandId}.xlsx`;
+  }else{
+    if(commandId){
+      query.set('command_id',commandId);
+      filename=`订单采集进度_${day}_${commandId}.xlsx`;
+    }
+    path+='?'+query;
+  }
+  const response=await fetch(path,{headers:{Authorization:`Bearer ${state.token}`}});
+  if(!response.ok){let error;try{error=await response.json();}catch{}throw new Error(error?.message||'订单表下载失败');}
+  const url=URL.createObjectURL(await response.blob()),link=el('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function downloadCollection(channelId){
   const response=await fetch(`/local/channels/${channelId}/collection.xlsx`,{headers:{Authorization:`Bearer ${state.token}`}});

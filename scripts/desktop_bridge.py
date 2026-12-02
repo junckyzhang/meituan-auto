@@ -32,6 +32,12 @@ def binding_key(command):
                  ('workspace_id', 'channel_store_id', 'chrome_profile_id', 'source_directory'))
 
 
+class OrderProgressError(ValueError):
+    def __init__(self,code,status):
+        super().__init__(code)
+        self.status=status
+
+
 class BridgeState:
     def __init__(self):
         self.lock = threading.RLock()
@@ -72,6 +78,34 @@ class BridgeState:
                        for c in self.clients.values())
 
     def dispatch(self, token, origin, path, data):
+        if path=='/order-progress':
+            with self.lock:
+                client=self.client(token,origin)
+                job=self.jobs.get(client['binding'])
+                if (not job or not job['claimed'] or job['done'].is_set() or job['expires']<=time.monotonic()
+                    or job['payload']['id']!=data.get('id') or job['payload']['kind']!='agent.collect_orders'):
+                    raise ValueError('BRIDGE_JOB_EXPIRED')
+                save=job['save_progress']
+                lock=job.setdefault('progress_lock',threading.Lock())
+            progress={k:data[k] for k in ('order','phase','revision','error_code','observed_store_id')}
+            if progress['observed_store_id']!=job['payload']['expected_store_id']:
+                raise OrderProgressError('STORE_MISMATCH',409)
+            sequence=progress['order']['fields']['订单序号']
+            revision=progress['revision']
+            if not isinstance(sequence,str) or not re.fullmatch(r'\d{1,10}',sequence) or type(revision)!=int or revision<1:
+                raise OrderProgressError('INVALID_ORDER_COLLECTION',422)
+            # A lost HTTP acknowledgement can leave two requests for one order in flight.
+            with lock:
+                with self.lock:
+                    self.client(token,origin)
+                    if self.jobs.get(client['binding']) is not job or job['done'].is_set() or job['expires']<=time.monotonic():
+                        raise OrderProgressError('BROWSER_LEASE_EXPIRED',409)
+                receipts=job.setdefault('progress_receipts',{})
+                previous=receipts.get(sequence)
+                if previous and previous[0]>=revision:return previous[1]
+                result=save(progress)
+                receipts[sequence]=(revision,result)
+                return result
         if path=='/authorize-write':
             with self.lock:
                 client=self.client(token,origin);job=self.jobs.get(client['binding'])
@@ -90,6 +124,7 @@ class BridgeState:
                     return None
                 if (data.get('protocol') != 3
                     or job['payload'].get('automatic_navigation') and data.get('supports_auto_navigation') is not True
+                    or job['payload'].get('kind')=='agent.collect_orders' and data.get('supports_orders') is not True
                     or job['payload'].get('kind') in {'agent.promotion_write','agent.promotion_read'} and data.get('supports_promotion_write') is not True):
                     job['result'] = {'error_code': 'DESKTOP_EXTENSION_UPDATE_REQUIRED', 'error_stage': 'profile'}
                     job['done'].set()
@@ -110,9 +145,10 @@ class BridgeState:
 
 
 class DesktopBridge:
-    def __init__(self,authorize_write=None):
+    def __init__(self,authorize_write=None,save_order_progress=None):
         self.state = BridgeState()
         self.server = None
+        self.save_order_progress=save_order_progress
         self.authorize_write=authorize_write
 
     def start(self):
@@ -178,7 +214,7 @@ class DesktopBridge:
                     length = int(self.headers.get('Content-Length', '0'))
                     if self.headers.get('Transfer-Encoding'):
                         return self.reply(400, {})
-                    if not 0 < length <= 4000000:
+                    if not 0 < length <= 16000000:
                         return self.reply(413, {})
                     data = json.loads(self.rfile.read(length))
                     if not isinstance(data, dict):
@@ -192,6 +228,8 @@ class DesktopBridge:
                             raise ValueError()
                         result = state.dispatch(header[7:], self.origin(), path, data)
                     self.reply(200, result)
+                except OrderProgressError as exc:
+                    self.reply(exc.status,{'error':str(exc)})
                 except (ValueError, TypeError, KeyError):
                     self.reply(409, {'error': 'BRIDGE_REQUEST_REJECTED'})
 
@@ -219,6 +257,7 @@ class DesktopBridge:
         payload = dict(id=job_id, protocol=3, kind=command['kind'], expected_store_id=command['external_store_id'],
                        source_directory=command['source_directory'],
                        automatic_navigation=True,duration_seconds=max(15, command_timeout(command['kind'])-35))
+        if command['kind']=='agent.collect_orders':payload['orders']=command['payload']
         if command['kind'] in {'agent.collect_promo','agent.promotion_write','agent.promotion_read'}:
             route=promotion_route(command)
             if route:payload['promotion_url']=route
@@ -228,6 +267,7 @@ class DesktopBridge:
             raise ExistingChromeError('BROWSER_WORKER_UPDATE_REQUIRED')
         job = dict(payload=payload, expires=time.monotonic()+payload['duration_seconds'],
                    claimed=False, done=threading.Event(), result=None,authorize_write=lambda:self.authorize_write(command))
+        if command['kind']=='agent.collect_orders':job['save_progress']=lambda data:self.save_order_progress(command,data)
         with self.state.lock:
             if key in self.state.jobs:
                 raise ExistingChromeError('BROWSER_BUSY')

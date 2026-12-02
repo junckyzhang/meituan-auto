@@ -107,6 +107,7 @@ class BrowserCompletion(Input):
 
 
 class BrowserClaim(Input):
+    supports_orders: StrictBool = False
     supports_promotion_write: StrictBool = False
     supports_existing_chrome: StrictBool = False
     supports_products: StrictBool = False
@@ -117,7 +118,7 @@ class BrowserClaim(Input):
 
 
 class AgentCollection(Input):
-    dataset: str = Field(pattern=r"^(traffic|promo|products)$")
+    dataset: str = Field(pattern=r"^(traffic|promo|products|orders)$")
     command_id: str
 
 class PromotionRequest(Input):
@@ -125,6 +126,16 @@ class PromotionRequest(Input):
     request_id: str
     expected_version: int = Field(ge=1,strict=True)
     proposal_id: Optional[str] = None
+
+class OrderProgress(Input):
+    lease_token: str
+    source_directory: str
+    observed_store_id: str
+    order: dict
+    phase: str = Field(pattern=r'^(card|expanded|income_read|income_detail|complete)$')
+    revision: int = Field(gt=0,le=2147483647,strict=True)
+    error_code: Optional[str] = Field(default=None,pattern=r'^[A-Z_]{1,64}$')
+
 
 class WritePermit(Input):
     lease_token: str
@@ -149,7 +160,7 @@ class ImmediateBroadcast(Input):
 
 class AgentCycle(Input):
     request_id: Optional[str] = None
-    kind: str = Field(default='traffic_halfhour', pattern=r'^(traffic_halfhour|inventory_daily|business_daily)$')
+    kind: str = Field(default='traffic_halfhour', pattern=r'^(traffic_halfhour|inventory_daily|business_daily|orders_daily)$')
 
 
 class Config(Input):
@@ -226,7 +237,7 @@ def create_app(settings=None, engine=None):
             if not request.headers.get("content-type", "").startswith("application/json"):
                 return JSONResponse({"message": "需要 JSON 请求"}, status_code=415)
             raw_size = request.headers.get("content-length")
-            limit = 4000000 if request.url.path.startswith('/local/browser/hosts/') and request.url.path.endswith('/complete') else 524288 if request.url.path == '/local/canvas/layout' else 65536
+            limit = 16000000 if request.url.path.startswith('/local/browser/hosts/') and request.url.path.endswith(('/complete','/order-progress')) else 524288 if request.url.path == '/local/canvas/layout' else 65536
             if raw_size and (not raw_size.isdigit() or int(raw_size) > limit):
                 return JSONResponse({"message": "请求体过大"}, status_code=413)
             chunks, size = [], 0
@@ -381,6 +392,20 @@ def create_app(settings=None, engine=None):
     def agent_runs(agent_id: str, user=Depends(actor)):
         return browsers.runs(user, agent_id)
 
+    @app.get("/local/channels/{store_id}/orders.xlsx")
+    def orders_export(store_id: str, day: str, command_id: Optional[str]=None, user=Depends(actor)):
+        from backend.app.orders import export_orders
+        return Response(export_orders(service,user,store_id,day,command_id),
+            media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            headers={'Content-Disposition':'attachment; filename="orders.xlsx"'})
+
+    @app.get("/local/channels/{store_id}/order-collections/{command_id}/orders.xlsx")
+    def order_collection_export(store_id: str, command_id: str, user=Depends(actor)):
+        from backend.app.orders import export_order_collection
+        return Response(export_order_collection(service,user,store_id,command_id),
+            media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            headers={'Content-Disposition':f'attachment; filename="orders_{command_id}.xlsx"'})
+
     @app.get("/local/channels/{store_id}/collection.xlsx")
     def collection_export(store_id: str, user=Depends(actor)):
         from backend.app.collection_export import export_workbook
@@ -407,8 +432,12 @@ def create_app(settings=None, engine=None):
         return browsers.claim(user, host_id, supports_existing=data.supports_existing_chrome,
                               supports_collection=data.supports_collection, supports_desktop=data.supports_desktop_chrome,
                               supports_response_identity=data.supports_response_identity,
-                              supports_page_header_identity=data.supports_page_header_identity, supports_products=data.supports_products,
+                              supports_page_header_identity=data.supports_page_header_identity, supports_products=data.supports_products, supports_orders=data.supports_orders,
                               supports_promotion_write=data.supports_promotion_write)
+
+    @app.post('/local/browser/hosts/{host_id}/commands/{command_id}/order-progress')
+    def save_order_progress(host_id:str,command_id:str,data:OrderProgress,user=Depends(actor)):
+        return browsers.save_order_progress(user,host_id,command_id,data.model_dump())
 
     @app.post('/local/browser/hosts/{host_id}/commands/{command_id}/permit-write')
     def permit_promotion(host_id:str,command_id:str,data:WritePermit,user=Depends(actor)):

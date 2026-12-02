@@ -18,6 +18,8 @@ MERCHANT_HOSTS = {
 def command_timeout(kind):
     if kind in {'agent.promotion_write','agent.promotion_read'}:return 240
     # First verification may include a person selecting the current-store ID.
+    if kind == "agent.collect_orders":
+        return 1800
     if kind == "agent.collect_products":
         return 600
     if kind == "verify":
@@ -49,7 +51,7 @@ def assert_binding(command, channel, session, agent=None):
         # Only these read-only desktop commands may discover identity from data.
         # Unknown/future actions retain the verified-session gate.
         probe = (session.get('source_directory') and session.get('platform') == 'meituan'
-                 and command['kind'] in {'agent.inspect', 'agent.collect_traffic', 'agent.collect_promo', 'agent.collect_products'})
+                 and command['kind'] in {'agent.inspect', 'agent.collect_traffic', 'agent.collect_promo', 'agent.collect_products', 'agent.collect_orders'})
         if probe and not channel.get('external_store_id'):
             raise DomainError('STORE_ID_REQUIRED', '请先填写平台门店 ID', 409)
         if session["status"] != "ready" and not probe:

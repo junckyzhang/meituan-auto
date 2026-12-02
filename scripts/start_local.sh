@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+case "${1:-}" in
+  ''|--offline) ;;
+  *) echo '用法：sh scripts/start_local.sh [--offline]'; exit 1 ;;
+esac
 if ! command -v docker >/dev/null 2>&1; then
   echo '需要先安装并启动 Docker Desktop，然后重新执行本脚本。'
   exit 1
@@ -21,7 +25,15 @@ with os.fdopen(fd, 'w') as handle:
 print('已生成私有 .env 配置。首次初始化口令为其中 BOOTSTRAP_TOKEN 的值。')
 PY
 fi
-docker compose build
+if [ "${1:-}" = '--offline' ]; then
+  exec python3 scripts/update_local_cached.py
+fi
+if ! docker compose build; then
+  echo '构建未完成。若错误停在 python:3.12-slim 镜像信息获取，说明尚未开始更新项目代码。'
+  echo '本机保留旧工作台镜像时，可执行：sh scripts/start_local.sh --offline'
+  echo '否则先运行 docker pull python:3.12-slim，并保留其最后一段错误以排查镜像网络或认证。'
+  exit 1
+fi
 docker compose up -d --wait postgres redis
 # Re-run migrations on every upgrade, even when the previous migrate container
 # has already exited successfully. Failure stops startup before new services run.

@@ -1,4 +1,5 @@
 import {HOME,TRAFFIC,merchant,loginPage,promoPage,promoShellUrl} from './policy.mjs';
+import {ORDER_PAGE} from './orders.mjs';
 import {PRODUCT_PAGE} from './products.mjs';
 import {promotionEntryStore} from './promotion-entry.mjs';
 const pageError=code=>Object.assign(Error(code),{stage:'page'});
@@ -13,6 +14,7 @@ export function taskPage(job){
     if(!promoPage(url))throw pageError('PROMO_ROUTE_INVALID');
     return promoShellUrl(url,HOME);
   }
+  if(job.kind==='agent.collect_orders')return ORDER_PAGE;
   if(job.kind==='agent.collect_products')return PRODUCT_PAGE;
   return job.kind==='login'?HOME:TRAFFIC;
 }

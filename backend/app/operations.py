@@ -143,7 +143,7 @@ class Operations:
         request_id=identifier(request_id) if request_id else str(uuid4())
         with self.engine.begin() as c:
             a,channel,config=self.agent(c,actor,agent_id,True)
-            if a['kind']!='analyst' or kind not in ('traffic_halfhour','inventory_daily','business_daily'):
+            if a['kind']!='analyst' or kind not in ('traffic_halfhour','inventory_daily','business_daily','orders_daily'):
                 raise DomainError('CAPABILITY_UNAVAILABLE','请在分析师中启动采集分析',409)
             cycle=one(c,'''INSERT INTO agent_cycles(id,workspace_id,channel_store_id,agent_id,kind,slot,config_version,requested_by,trigger_source,request_id)
                 VALUES(:id,:ws,:store,:agent,:kind,now(),:v,:actor,'manual',:request)
@@ -186,7 +186,8 @@ class Operations:
                         self.create_cycle(c,a,'traffic_halfhour',cursor,a['created_by'])
                         cursor+=timedelta(minutes=30)
                 self.create_cycle(c,a,'traffic_halfhour',current,a['created_by'])
-                for kind,key in (('inventory_daily','products_time'),('business_daily','daily_time')):
+                cfg['orders_time']='23:50'
+                for kind,key in (('inventory_daily','products_time'),('business_daily','daily_time'),('orders_daily','orders_time')):
                     hour,minute=map(int,cfg[key].split(':'))
                     if (local.hour,local.minute)>=(hour,minute):
                         self.create_cycle(c,a,kind,local.replace(hour=hour,minute=minute,second=0,microsecond=0),a['created_by'])
@@ -245,11 +246,14 @@ class Operations:
                 execute(c,"UPDATE agent_cycles SET state='cancelled',error_code='CONFIG_CHANGED' WHERE id=:id",id=cycle_id);return
             tz=one(c,'SELECT timezone FROM physical_stores WHERE id=:id',id=channel['physical_store_id'])['timezone']
             commands=cycle['commands']
-            datasets=['traffic','promo'] if cycle['kind']=='traffic_halfhour' else ['products'] if cycle['kind']=='inventory_daily' else []
+            datasets=['traffic','promo'] if cycle['kind']=='traffic_halfhour' else ['products'] if cycle['kind']=='inventory_daily' else ['orders'] if cycle['kind']=='orders_daily' else []
             stale=cycle['kind']=='traffic_halfhour' and now-cycle['slot']>timedelta(minutes=10)
             if cycle['kind']!='traffic_halfhour' and cycle['slot'].astimezone(ZoneInfo(tz)).date()!=now.astimezone(ZoneInfo(tz)).date():
                 stale=True
             if cycle['trigger_source']=='manual':stale=now-cycle['created_at']>timedelta(minutes=30)
+            if cycle['kind']=='orders_daily':
+                # A 23:50 scan may finish after midnight; its task date stays fixed.
+                stale=now-cycle['created_at']>timedelta(minutes=60)
             if stale:
                 self.finish(c,cycle,a,channel,tz,now,missed=True);return
             for dataset in datasets:
@@ -259,14 +263,25 @@ class Operations:
             else:
                 self.finish(c,cycle,a,channel,tz,now);return
         key=str(uuid5(NAMESPACE_URL,cycle_id+':'+dataset))
-        command=BrowserService(self.service).agent_command(actor,str(a['id']),dataset,key,expected_config_version=cycle['config_version'])
+        command=BrowserService(self.service).agent_command(actor,str(a['id']),dataset,key,expected_config_version=cycle['config_version'],
+                    **({'collection_date':cycle['slot'].astimezone(ZoneInfo(tz)).date().isoformat()} if dataset=='orders' else {}))
         with self.engine.begin() as c:
             commands[dataset]=str(command['id'])
             execute(c,"UPDATE agent_cycles SET state='running',commands=CAST(:commands AS jsonb),error_code=NULL WHERE id=:id",id=cycle_id,commands=json.dumps(commands))
 
     def finish(self,c,cycle,a,channel,tz,now,missed=False):
         if one(c,'SELECT id FROM agent_reports WHERE cycle_id=:id',id=cycle['id']): return
-        if cycle['kind']=='inventory_daily':
+        if cycle['kind']=='orders_daily':
+            command=cycle['commands'].get('orders')
+            snapshot=one(c,'SELECT snapshot FROM collection_snapshots WHERE command_id=:id AND workspace_id=:ws AND channel_store_id=:store',
+                         id=command,ws=cycle['workspace_id'],store=channel['id']) if command else None
+            if snapshot:
+                value=snapshot['snapshot'];m=value['metrics']
+                content={'quality':value['quality'],'order_days':[{'date':d['date'],'orders':d.get('total',len(d.get('orders',[]))),
+                    'items':d.get('item_count',sum(len(o['items']) for o in d.get('orders',[]))),'invalid':d.get('invalid_count',len(d.get('cancelled_sequences',[])))} for d in m['days']],
+                    'order_errors':m['errors'],'message':'当日订单已覆盖保存，同店当天仅保留最新一次完整数据。'}
+            else:content={'quality':'missing','message':'订单采集未完成，原订单数据未修改。'}
+        elif cycle['kind']=='inventory_daily':
             command=cycle['commands'].get('products')
             snapshot=one(c,'SELECT * FROM collection_snapshots WHERE command_id=:id',id=command) if command else None
             if snapshot:
@@ -331,7 +346,7 @@ class Operations:
         for bidder,decision in proposals:
             execute(c,'''INSERT INTO promotion_proposals(id,workspace_id,channel_store_id,agent_id,report_id,config_version,decision)
               VALUES(:id,:ws,:store,:agent,:report,:v,CAST(:decision AS jsonb)) ON CONFLICT DO NOTHING''',id=uuid4(),ws=a['workspace_id'],store=channel['id'],agent=bidder['id'],report=report['id'],v=bidder['current_version'],decision=json.dumps(decision))
-        execute(c,'UPDATE agent_cycles SET state=:state WHERE id=:id',id=cycle['id'],state='missed' if missed else 'complete')
+        execute(c,'UPDATE agent_cycles SET state=:state WHERE id=:id',id=cycle['id'],state='missed' if missed or (cycle['kind']=='orders_daily' and content['quality']=='missing') else 'complete')
         targets=rows(c,'''SELECT t.*,v.config,v.version AS manager_version,v.created_by AS owner FROM notification_targets t
           JOIN agent_instances a ON a.id=t.agent_id JOIN agent_config_versions v ON v.agent_id=a.id AND v.version=a.current_version
           WHERE t.channel_store_id=:store AND t.enabled AND a.lifecycle<>'archived' AND v.config->>'enabled'='true' ''',store=channel['id'])

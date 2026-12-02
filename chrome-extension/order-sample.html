@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>单笔订单演示</title>
+<link rel="stylesheet" href="order-sample.css"></head><body>
+<h1>单笔订单演示</h1><p id="profile"></p>
+<p>先在美团订单页选择“今日”，找到要采集的订单。开始记录后，手动点击“点击查看”→“展开”→收入明细箭头，每个阶段停留至少 2 秒，最后关闭明细弹窗。</p>
+<p>样例会合并同一个订单各阶段的字段，缺失值显示 null。样例单独导出，不覆盖整店订单；记录期间本 Chrome 暂停领取自动任务。</p>
+<fieldset id="inputs"><label>美团页面 <select id="tab"></select></label>
+<label>门店 ID <input id="store" autocomplete="off" placeholder="与工作台绑定的门店 ID 一致"></label>
+<label>采集日期 <input id="day" type="date" readonly></label>
+<label>订单编号 # <input id="sequence" inputmode="numeric" placeholder="例如 23"></label></fieldset>
+<div class="actions"><button id="start">开始记录我的操作</button><button id="auto">自动采集此订单</button><button id="stop" disabled>结束记录</button></div>
+<p id="status" role="status" aria-live="polite">尚未开始。</p>
+<p id="stages"></p>
+<div class="actions"><button id="xlsx" disabled>下载单笔订单表 Excel</button><button id="json" disabled>下载演示记录 JSON</button></div>
+<p>自动采集此订单会尝试打开该订单的地址、收入及明细弹窗，读取后关闭弹窗。它不切换顶部筛选、不滚动采集其他订单。</p>
+<div id="preview"></div><script type="module" src="order-sample.js"></script>
+</body></html>

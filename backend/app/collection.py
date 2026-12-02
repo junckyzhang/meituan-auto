@@ -8,9 +8,9 @@ from backend.app.domain import DomainError
 TRAFFIC_KEYS = {"poi_view_uv", "poi_enter_uv", "poi_ord_uv", "poi_view_enter_rate", "poi_enter_ord_rate", "poi_view_ord_rate"}
 PROMO_KEYS = {"ad_cost", "ad_show", "ad_click", "ad_click_rate", "ad_bid", "ad_orient_product",
               "ad_orient_other", "ad_cost_per_click", "ad_final_bid_range", "ad_order_roi"}
-COLLECTIONS = {"agent.collect_traffic": "traffic", "agent.collect_promo": "promo", "agent.collect_products": "products"}
-AGENT_COLLECTIONS = {"manager": ["traffic", "promo"], "analyst": ["traffic", "promo", "products"], "bidder": ["promo"]}
-PARTS = {"traffic": {"funnel"}, "promo": {"today", "plans", "orient"}, "products": {"products"}}
+COLLECTIONS = {"agent.collect_traffic": "traffic", "agent.collect_promo": "promo", "agent.collect_products": "products", "agent.collect_orders": "orders"}
+AGENT_COLLECTIONS = {"manager": ["traffic", "promo"], "analyst": ["traffic", "promo", "products", "orders"], "bidder": ["promo"]}
+PARTS = {"traffic": {"funnel"}, "promo": {"today", "plans", "orient"}, "products": {"products"}, "orders": {"orders"}}
 IDENTITY_STAGES = {'profile', 'page', 'response', 'identity', 'metrics'}
 
 
@@ -18,11 +18,14 @@ def collection_failure(value):
     """Persist only bounded retry metadata, never raw merchant responses or URLs."""
     if not isinstance(value, dict) or set(value) != {'attempts', 'wait_seconds', 'cause_code'}:
         return None
-    if type(value['attempts']) is not int or type(value['wait_seconds']) is not int:
+    attempts,wait=value['attempts'],value['wait_seconds']
+    if type(attempts) is not int or attempts not in (1,2,3):
         return None
-    # Accept old receipts/history during a rolling extension/connector update.
-    allowed = {30: (1, 2, 3), 60: (1, 2)}
-    if value['attempts'] not in allowed.get(value['wait_seconds'], ()):
+    # New schedules carry each completed attempt's limit; retain old receipts.
+    if isinstance(wait,list):
+        if any(type(n) is not int for n in wait) or wait != [40,40,30][:attempts]:
+            return None
+    elif type(wait) is not int or attempts not in {30:(1,2,3),60:(1,2)}.get(wait,()):
         return None
     if not isinstance(value['cause_code'], str) or not re.fullmatch(r'[A-Z_]{1,64}', value['cause_code']):
         return None
@@ -78,7 +81,7 @@ def validate_identity_evidence(value, expected_store_id, dataset=None, now=None)
     if (not isinstance(parts, list) or not all(isinstance(p, str) for p in parts)
             or len(set(parts)) != len(parts) or not set(parts) <= allowed):
         invalid()
-    if dataset and ({'traffic':'funnel','promo':'today','products':'products'}[dataset]) not in parts:
+    if dataset and ({'traffic':'funnel','promo':'today','products':'products','orders':'orders'}[dataset]) not in parts:
         invalid()
     if not dataset and parts:
         invalid()
@@ -105,8 +108,11 @@ def validate_snapshot(value, dataset, expected_store_id, now=None):
     parts = value["parts"]
     if not isinstance(parts, list) or not parts or not all(isinstance(p,str) for p in parts) or len(set(parts)) != len(parts) or not set(parts) <= PARTS[dataset]:
         invalid()
-    if ({"traffic":"funnel","promo":"today","products":"products"}[dataset]) not in parts:
+    if ({"traffic":"funnel","promo":"today","products":"products","orders":"orders"}[dataset]) not in parts:
         invalid()
+    if dataset == "orders":
+        from backend.app.orders import validate_orders
+        return validate_orders(value)
     if dataset == "products":
         if set(parts) != {'products'}: invalid()
         return validate_products(value, invalid)

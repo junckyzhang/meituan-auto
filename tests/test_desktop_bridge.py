@@ -36,6 +36,64 @@ class BridgeStateTests(unittest.TestCase):
         self.state.jobs[binding_key(self.command)] = job
         return job
 
+    def test_order_progress_requires_active_claim_and_forwards_only_the_bound_order(self):
+        job=self.job()
+        job['payload'].update(kind='agent.collect_orders',expected_store_id='12345')
+        job['save_progress']=Mock(return_value={'saved':True})
+        data=dict(id='job',phase='expanded',revision=2,order={'fields':{'订单序号':'15'}},error_code=None,observed_store_id='12345')
+        def submit(**changes):
+            return self.state.dispatch(self.client['token'],ORIGIN,'/order-progress',dict(data,**changes))
+        with self.assertRaises(ValueError):submit()
+        job['claimed']=True
+        with self.assertRaises(ValueError):submit(id='old')
+        self.assertEqual(submit(channel_store_id='ignored'),{'saved':True})
+        job['save_progress'].assert_called_once_with({k:v for k,v in data.items() if k!='id'})
+        job['done'].set()
+        with self.assertRaises(ValueError):submit()
+
+    def test_missing_workbench_route_commits_local_xlsx_and_later_progress_uploads(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        from openpyxl import load_workbook
+        from scripts.chrome_worker import Client,write_order_progress
+        from scripts.desktop_bridge import OrderProgressError
+        from test_orders import order
+        command=dict(self.command,id=str(uuid4()),lease_token='lease',payload={'target_date':'2026-11-26'})
+        client=Client('http://127.0.0.1:8000','token')
+        client.transport.opener=Mock()
+        data=dict(id='job',order=order(sequence='15'),phase='card',revision=1,error_code=None,observed_store_id='12345')
+        job=self.job();job.update(claimed=True)
+        job['payload'].update(kind='agent.collect_orders',expected_store_id='12345')
+        def submit(**changes):
+            return self.state.dispatch(self.client['token'],ORIGIN,'/order-progress',dict(data,**changes))
+        def reject(code,body):
+            return HTTPError('http://localhost',code,'error',{},BytesIO(json.dumps(body).encode()))
+        with tempfile.TemporaryDirectory() as folder:
+            job['save_progress']=lambda item:write_order_progress(client,Path(folder).resolve(),str(uuid4()),command,item)
+            client.transport.opener.open.side_effect=reject(404,{'detail':'Not Found'})
+            receipt=submit()
+            self.assertFalse(receipt['saved'])
+            self.assertEqual(receipt['cause'],'ORDER_PROGRESS_API_UNAVAILABLE')
+            target=Path(receipt['local_file'])
+            self.assertEqual(target.name,'订单-15.xlsx')
+            book=load_workbook(target);header,row,*_=book.active.values;book.close()
+            cells=dict(zip(header,row))
+            self.assertEqual(cells['订单序号'],'15')
+            self.assertEqual(cells['货号'],'000123')
+            self.assertEqual(cells['采集阶段'],'已识别订单卡片')
+            client.transport.opener.open.side_effect=reject(503,{'code':'DATABASE_UNAVAILABLE'})
+            self.assertEqual(submit(revision=2,phase='expanded')['local_file'],str(target))
+            self.assertEqual(submit()['cause'],'DATABASE_UNAVAILABLE')
+            self.assertEqual(client.transport.opener.open.call_count,2)
+            book=load_workbook(target);header,row,*_=book.active.values;book.close()
+            self.assertEqual(dict(zip(header,row))['采集阶段'],'已读取第一轮字段')
+            client.transport.opener.open.side_effect=None
+            client.transport.opener.open.return_value=BytesIO(b'{"saved":true}')
+            self.assertEqual(submit(revision=3),{'saved':True})
+            client.transport.opener.open.side_effect=reject(409,{'code':'BROWSER_LEASE_EXPIRED'})
+            with self.assertRaisesRegex(OrderProgressError,'BROWSER_LEASE_EXPIRED'):submit(revision=4)
+            with self.assertRaisesRegex(OrderProgressError,'STORE_MISMATCH'):submit(observed_store_id='other')
+
     def test_write_capability_and_single_use_server_permission(self):
         job=self.job();job['payload'].update(kind='agent.promotion_write');job['authorize_write']=Mock(return_value={'permitted':True})
         call=lambda path,data:self.state.dispatch(self.client['token'],ORIGIN,path,data)
@@ -113,7 +171,7 @@ class DesktopExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_collection_retry_failure_survives_the_extension_bridge(self):
         bridge,run=DesktopBridge(),command(kind='agent.collect_promo')
         token=bridge.state.pair(bridge.state.challenge(run),ORIGIN)['token']
-        failure={'attempts':3,'wait_seconds':30,'cause_code':'COLLECTION_TIMEOUT'}
+        failure={'attempts':3,'wait_seconds':[40,40,30],'cause_code':'COLLECTION_TIMEOUT'}
         with patch('scripts.desktop_bridge.selected_profile'),patch('scripts.desktop_bridge.promotion_route',return_value=None):
             task=asyncio.create_task(bridge.execute(run,None));await asyncio.sleep(.01)
             payload=bridge.state.dispatch(token,ORIGIN,'/poll',{'protocol':3,'supports_auto_navigation':True})

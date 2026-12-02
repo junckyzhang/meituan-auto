@@ -13,6 +13,7 @@ from pathlib import Path
 import socket
 import time
 import threading
+import tempfile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
@@ -26,7 +27,7 @@ from scripts.merchant_page import route_failed
 from scripts.promotion_route import promo_page
 from backend.app.collection import COLLECTIONS, validate_snapshot, validate_identity_evidence, IDENTITY_STAGES, identity_diagnostic, collection_failure
 from scripts.identity_text import store_id_text
-from scripts.desktop_bridge import DesktopBridge
+from scripts.desktop_bridge import DesktopBridge, OrderProgressError
 from scripts.command_pool import CommandPool
 
 
@@ -64,10 +65,11 @@ class Client:
         self.url, self.token = url, token
         self.transport = threading.local()
         self.products_supported = True
+        self.orders_supported = True
         self.promotion_supported = True
 
     def post(self, path, data):
-        request = Request(self.url + path, data=json.dumps(data).encode(), method="POST",
+        request = Request(self.url + path, data=json.dumps(data,ensure_ascii=False).encode(), method="POST",
                           headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.token})
         try:
             if not hasattr(self.transport, "opener"):
@@ -75,12 +77,28 @@ class Client:
             with self.transport.opener.open(request, timeout=10) as response:
                 return json.load(response)
         except HTTPError as exc:
+            if path.endswith('/order-progress'):
+                try:
+                    body=json.loads(exc.read(4096))
+                except (ValueError,UnicodeError):
+                    body={}
+                code=body.get('code') if isinstance(body,dict) else None
+                known={'STORE_MISMATCH','BROWSER_LEASE_EXPIRED','BROWSER_BINDING_CHANGED','AGENT_BINDING_CHANGED',
+                       'CONFIG_CHANGED','REQUESTER_DISABLED','UNAUTHENTICATED','DATABASE_UNAVAILABLE','INVALID_ORDER_COLLECTION'}
+                if code not in known:
+                    if exc.code in (404,405) and not code:code='ORDER_PROGRESS_API_UNAVAILABLE'
+                    elif exc.code in (502,503,504):code='ORDER_PROGRESS_SERVICE_UNAVAILABLE'
+                    elif exc.code in (401,403):code='ORDER_PROGRESS_ACCESS_DENIED'
+                    elif exc.code==413:code='ORDER_PROGRESS_TOO_LARGE'
+                    else:code='ORDER_PROGRESS_REJECTED'
+                raise OrderProgressError(code,exc.code) from None
             # Do not echo headers, credentials, cookie values or raw server bodies.
             raise BrowserError("WORKBENCH_HTTP_" + str(exc.code)) from None
 
     def claim(self, host_id):
         payload = {"supports_existing_chrome": True, "supports_collection": True,
                    "supports_desktop_chrome": True, "supports_page_header_identity": True}
+        if self.orders_supported:payload['supports_orders']=True
         if self.products_supported:
             payload["supports_products"] = True
         if self.promotion_supported:payload['supports_promotion_write']=True
@@ -92,13 +110,55 @@ class Client:
             # Retry only that validation rejection; never retry ambiguous claims.
             if str(exc) != "WORKBENCH_HTTP_422" or not self.products_supported:
                 raise
+        payload.pop('supports_orders',None)
         payload.pop("supports_products")
         payload.pop('supports_promotion_write',None)
         result = self.post(path, payload)
+        self.orders_supported = False
         self.products_supported = False
         self.promotion_supported = False
         print("工作台仍为旧版：已兼容登录、核验和流量采集；商品采集及投流执行需更新工作台后重启连接程序。", flush=True)
         return result
+
+
+def write_order_progress(client,root,host_id,command,data):
+    from backend.app.orders import validate_progress,order_workbook
+    path='/local/browser/hosts/'+host_id+'/commands/'+command['id']+'/order-progress'
+    try:
+        result=client.post(path,dict(data,lease_token=command['lease_token'],source_directory=command['source_directory']))
+        if not isinstance(result,dict) or result.get('saved') is not True:
+            raise OrderProgressError('ORDER_PROGRESS_REJECTED',409)
+        return result
+    except OrderProgressError as exc:
+        if str(exc) not in {'ORDER_PROGRESS_API_UNAVAILABLE','DATABASE_UNAVAILABLE','ORDER_PROGRESS_SERVICE_UNAVAILABLE'}:raise
+        cause=str(exc)
+    except OSError:
+        cause='ORDER_PROGRESS_SERVICE_UNAVAILABLE'
+
+    # Keep a readable, atomic checkpoint on the bound host during an API outage.
+    if data['observed_store_id']!=command['external_store_id']:
+        raise OrderProgressError('STORE_MISMATCH',409)
+    try:
+        fields,items=validate_progress(command,data)
+    except DomainError as exc:
+        raise OrderProgressError(exc.code,422) from None
+    try:
+        folder=private_directory(root/'order-progress'/identifier(command['workspace_id'])/
+                                 identifier(command['channel_store_id'])/identifier(command['id']))
+        target=folder/('订单-'+fields['订单序号']+'.xlsx')
+        record=dict(fields=fields,items=items,phase=data['phase'],error_code=data['error_code'],task_error_code=cause)
+        content=order_workbook([record],diagnostic=True)
+        with tempfile.NamedTemporaryFile(dir=folder,delete=False) as file:
+            try:
+                file.write(content)
+                file.flush()
+                os.fsync(file.fileno())
+                os.replace(file.name,target)
+            finally:
+                Path(file.name).unlink(missing_ok=True)
+    except Exception:
+        raise OrderProgressError('ORDER_PROGRESS_BACKUP_FAILED',503) from None
+    return {'saved':False,'local_file':str(target),'cause':cause}
 
 
 def validate_identity_profiles(profiles):
@@ -495,7 +555,9 @@ async def run(args, root):
         if discovered is not None:payload['profiles']=discovered
         client.post("/local/browser/hosts/register",payload)
     async with async_playwright() as playwright:
-        bridge = DesktopBridge(authorize_write=lambda command:client.post('/local/browser/hosts/'+host_id+'/commands/'+command['id']+'/permit-write',{'lease_token':command['lease_token']}))
+        def save_order_progress(command,data):
+            return write_order_progress(client,root,host_id,command,data)
+        bridge = DesktopBridge(save_order_progress=save_order_progress,authorize_write=lambda command:client.post('/local/browser/hosts/'+host_id+'/commands/'+command['id']+'/permit-write',{'lease_token':command['lease_token']}))
         bridge.start()
         owner = ChromeOwner(playwright, root, profiles, rule_path, desktop_bridge=bridge)
         try:

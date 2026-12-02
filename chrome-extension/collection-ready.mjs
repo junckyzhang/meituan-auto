@@ -1,9 +1,10 @@
 import {responsePart,parsePart,snapshot} from './policy.mjs';
 import {promotionPage} from './promotion-page.mjs';
+import {dismissCollectionOverlay} from './dismiss-overlays.mjs';
 
 const fatal=new Set(['LOGIN_REQUIRED','STORE_MISMATCH','PAGE_STORE_CHANGED','PAGE_STORE_ID_AMBIGUOUS',
   'DESKTOP_PAGE_CHANGED','DESKTOP_OPERATION_TIMEOUT','DESKTOP_DEBUGGER_UNAVAILABLE']);
-const ATTEMPTS=3,WAIT_MS=30000;
+const WAIT_SECONDS=[40,40,30],ATTEMPTS=WAIT_SECONDS.length;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // Automatic navigation already selected this store's target page. Each attempt
@@ -12,6 +13,7 @@ export async function collectReady(session,dataset,{now=Date.now,sleep=pause}={}
   const wanted=dataset==='traffic'?['funnel']:['today','plans','orient'];
   const required=wanted[0];let last;
   for(let attempt=1;attempt<=ATTEMPTS;attempt++){
+    const WAIT_MS=WAIT_SECONDS[attempt-1]*1000;
     const started=now(),until=Math.min(session.deadline-5000,started+WAIT_MS);
     let live=true,pageReady=false,identity=false,fatalError=null,lastError=null;
     const requests=new Map(),parts=new Set(),metrics={},reads=new Set(),tabs=new Set();
@@ -75,6 +77,11 @@ export async function collectReady(session,dataset,{now=Date.now,sleep=pause}={}
           const frame=(await bounded(session.send('Page.getFrameTree'))).frameTree.frame;
           pageReady=await bounded(session.evaluate(frame,()=>!!document.body&&document.readyState!=='loading'))===true;
           if(pageReady){
+            // Dismiss platform notices before header discovery: an overlay may
+            // cover the store header as well as the promotion tab.
+            const dismissed=await bounded(dismissCollectionOverlay(session,{
+              active:()=>live&&now()<until,until:Date.now()+Math.max(0,until-now())}));
+            if(dismissed){await sleep(Math.min(250,Math.max(0,until-now())));continue;}
             await bounded(session.headerIdentity(false));identity=true;
             if(dataset==='promo'&&!parts.has('today'))await bounded(promotionPage(session,'base_bid',{tab:true,tabSelections:tabs}));
             if(fatalError)throw fatalError;
@@ -105,7 +112,7 @@ export async function collectReady(session,dataset,{now=Date.now,sleep=pause}={}
       throw Object.assign(Error('DESKTOP_OPERATION_TIMEOUT'),{stage:session.stage||'page'});
     }
     if(attempt===ATTEMPTS||now()>=session.deadline-5000){
-      last.collectionFailure={attempts:attempt,wait_seconds:WAIT_MS/1000,cause_code:/^[A-Z_]{1,64}$/.test(last.message)?last.message:'DESKTOP_PAGE_SCRIPT_FAILED'};
+      last.collectionFailure={attempts:attempt,wait_seconds:WAIT_SECONDS.slice(0,attempt),cause_code:/^[A-Z_]{1,64}$/.test(last.message)?last.message:'DESKTOP_PAGE_SCRIPT_FAILED'};
       last.stage=last.stage||session.stage||'response';throw last;
     }
   }

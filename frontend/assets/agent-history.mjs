@@ -1,8 +1,8 @@
 import {mountCollectionDetail} from './collection-detail.mjs';
 const headings={manager:'推送记录',analyst:'计划记录',bidder:'投放历史评估'};
-const titles={traffic_halfhour:'半小时流量',business_daily:'日经营总结',inventory_daily:'库存建议',promotion_action:'投流操作',test:'连接测试'};
+const titles={traffic_halfhour:'半小时流量',business_daily:'日经营总结',inventory_daily:'库存建议',orders_daily:'订单数据采集',promotion_action:'投流操作',test:'连接测试'};
 const states={pending:'等待处理',queued:'等待浏览器',running:'运行中',complete:'已完成',missed:'缺采',cancelled:'已取消',sending:'发送中',sent:'已送达',failed:'失败',unknown:'结果待核实',skipped:'已跳过',suggested:'建议待执行',succeeded:'页面回读已确认'};
-const reasons={OUTSIDE_BROADCAST_WINDOW:'时段外已跳过',SUBSCRIPTION_CHANGED:'店长配置或订阅已变更',TARGET_CHANGED:'机器人配置已变更或停用',WORKER_INTERRUPTED:'发送进程中断，结果待核实',PROVIDER_REJECTED:'飞书拒绝接收，请检查机器人配置',DELIVERY_UNCONFIRMED:'发送结果待核实，请核对群内消息',AUTH_REJECTED:'飞书应用认证失败',AUTH_UNAVAILABLE:'飞书认证暂不可用',HTTP_429:'飞书限流，等待重试',PROMOTION_RESULT_UNKNOWN:'结果待核实，请读取当前推广设置',PROMOTION_VALUE_CHANGED:'当前页面金额已变化，请重新采集',CONFIG_CHANGED:'配置已变化',BROWSER_WORKER_UPDATE_REQUIRED:'请更新本机连接程序'};
+const reasons={BROWSER_OFFLINE:'浏览器连接程序离线，请在电脑终端运行 sh scripts/start_browser.sh，输入工作台管理员登录凭据并保持窗口运行',OUTSIDE_BROADCAST_WINDOW:'时段外已跳过',SUBSCRIPTION_CHANGED:'店长配置或订阅已变更',TARGET_CHANGED:'机器人配置已变更或停用',WORKER_INTERRUPTED:'发送进程中断，结果待核实',PROVIDER_REJECTED:'飞书拒绝接收，请检查机器人配置',DELIVERY_UNCONFIRMED:'发送结果待核实，请核对群内消息',AUTH_REJECTED:'飞书应用认证失败',AUTH_UNAVAILABLE:'飞书认证暂不可用',HTTP_429:'飞书限流，等待重试',PROMOTION_RESULT_UNKNOWN:'结果待核实，请读取当前推广设置',PROMOTION_VALUE_CHANGED:'当前页面金额已变化，请重新采集',CONFIG_CHANGED:'配置已变化',BROWSER_WORKER_UPDATE_REQUIRED:'请更新本机连接程序'};
 const decisions={insufficient_data:'样本不足',stale_data:'数据过期',budget_reached:'预算已用尽',cpc_above_limit:'CPC 超过上限',traffic_below_target:'流量未达目标',within_target:'指标在目标范围',conversion_and_cost_good:'转化、进店人数及单均成本达到加价条件',orders_without_spend:'有订单但推广花费为 0',conversion_below_target:'进店转化率低于阈值',spend_without_orders:'无订单且时段花费超限',order_cost_above_limit:'时段单均成本达到降价阈值',window_mismatch:'流量与推广窗口未对齐',bid_limit:'达到出价上下限',bid_outside_bounds:'当前推广出价超出策略范围',cooldown:'处于调价冷却期',daily_limit:'达到每日调整次数上限'};
 Object.assign(reasons,{PROMOTION_FRAME_NOT_FOUND:'未找到推广操作页面',PROMOTION_FIELD_NOT_FOUND:'未找到推广金额设置',
   WAITING_BID_RESULT:'等待投手确认最终执行结果',PROMOTION_FINALIZED:'本轮已确认不执行，请重新采集分析',
@@ -30,7 +30,7 @@ function fallbackBidSummary(item){
 const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;};
 const fmt=value=>value==null?'暂无数据':String(value);
 
-export async function mountAgentHistory(container,{agent,api,writable,selection,onRetry,onExecute}){
+export async function mountAgentHistory(container,{agent,api,writable,selection,onRetry,onExecute,downloadOrders}){
   const root=el('section',null,'agent-history');container.append(root);
   root.append(el('h4',headings[agent.kind]));
   const controls=el('div',null,'history-controls'),label=el('label','查询日期 '),date=el('input');
@@ -58,7 +58,7 @@ export async function mountAgentHistory(container,{agent,api,writable,selection,
       const step=dataset=>{const value=item.command_statuses?.[dataset];return value?`${({queued:'已派发，等待浏览器',running:'浏览器执行中',succeeded:'已采集入库',failed:'采集失败',cancelled:'已取消'})[value.status]||value.status}${value.error_code?' · '+value.error_code:''}`:'尚未派发';};
       if(item.kind==='traffic_halfhour')row.append(el('p',`全店流量：${step('traffic')}；推广数据：${step('promo')}`,'field-help'));
       if(item.error_code)row.append(el('p',reasons[item.error_code]||item.error_code,'error-text'));
-      mountCollectionDetail(row,{agentId:agent.id,cycleId:item.id,api});
+      mountCollectionDetail(row,{agentId:agent.id,cycleId:item.id,api,downloadOrders});
     }else if(item.record_type==='execution'){
       const result=item.result?.promotion_result;
       const title=item.kind==='agent.promotion_read'?'读取推广设置':`${item.payload?.field==='base_bid'?'推广出价':'每日预算'} → ${fmt(item.payload?.target)} 元`;

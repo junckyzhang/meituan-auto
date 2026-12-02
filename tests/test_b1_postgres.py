@@ -33,7 +33,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
         from backend.app.db import execute
         with self.engine.begin() as c:
             execute(c, "DELETE FROM task_outbox WHERE run_id IN (SELECT id FROM job_runs WHERE workspace_id=:ws)", ws=self.ws)
-            for table in ("agent_deliveries", "notification_targets", "promotion_proposals", "agent_reports", "agent_cycles", "collection_snapshots", "browser_commands", "relationship_events", "canvas_layouts", "job_steps", "job_runs", "local_schedules", "agent_config_versions", "agent_instances",
+            for table in ("merchant_orders", "agent_deliveries", "notification_targets", "promotion_proposals", "agent_reports", "agent_cycles", "collection_snapshots", "browser_commands", "relationship_events", "canvas_layouts", "job_steps", "job_runs", "local_schedules", "agent_config_versions", "agent_instances",
                           "active_session_bindings", "browser_sessions", "chrome_profiles", "chrome_hosts", "store_dataset_bindings", "channel_stores",
                           "operator_stores", "operators", "member_store_scopes", "audit_events", "physical_stores", "members"):
                 execute(c, "DELETE FROM " + table + " WHERE workspace_id=:ws", ws=self.ws)
