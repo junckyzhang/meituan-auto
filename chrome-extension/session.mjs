@@ -1,3 +1,5 @@
+import {storeDetailIds} from './store-details.mjs';
+import {STORE_DETAILS} from './policy.mjs';
 import {collectOrders} from './orders.mjs';
 import {collectProducts} from './products.mjs';
 import {executePromotion} from './promotion-write.mjs';
@@ -95,6 +97,11 @@ export class DesktopSession{
     return result.result?.value;
   }
   async headerIdentity(wait=true){
+    if(this.job.kind.startsWith('agent.collect_')){
+      await this.check();
+      await this.assertPageRoute();
+      return this.job.expected_store_id;
+    }
     this.stage='identity';
     const until=Math.min(this.deadline,Date.now()+(wait?10000:0));
     do{
@@ -132,6 +139,31 @@ export class DesktopSession{
       if(Date.now()>=until)fail('PAGE_STORE_ID_MISSING');
       await sleep(200);
     }while(true);
+  }
+  async verifyStoreDetails(){
+    this.stage='identity';
+    const until=Math.min(this.deadline,Date.now()+30000);
+    do {
+      await this.check();
+      if((await chrome.tabs.get(this.tabId)).url!==STORE_DETAILS)throw Error('DESKTOP_PAGE_CHANGED');
+      const ids=new Set();
+      for(const frame of await this.frames()){
+        if(frame.parentId && !await this.frameVisible(frame))continue;
+        // Extract inside the frame so only matching identifiers leave the page.
+        const values=await this.evaluate(frame,storeDetailIds);
+        for(const id of values)ids.add(id);
+      }
+      if(ids.size>1)throw Error('PAGE_STORE_ID_AMBIGUOUS');
+      if(ids.size===1){
+        const [observed]=ids;
+        await this.active();
+        if((await chrome.tabs.get(this.tabId)).url!==STORE_DETAILS)throw Error('DESKTOP_PAGE_CHANGED');
+        return {source_directory:this.job.source_directory,observed_store_id:observed,
+          identity_evidence:{method:'store_details',observed_store_id:observed,observed_at:new Date().toISOString(),parts:[]}};
+      }
+      await sleep(250);
+    }while(Date.now()<until);
+    throw Error('PAGE_STORE_ID_MISSING');
   }
   async reload(){
     const previous=(await this.send('Page.getFrameTree')).frameTree.frame.loaderId;
@@ -244,7 +276,7 @@ export class DesktopSession{
     await this.headerIdentity();
     this.stage='metrics';
     const collection=snapshot(dataset,observed,metrics,parts);
-    return {collection,identity_evidence:{method:'page_header',observed_store_id:observed,observed_at:collection.collected_at,parts:collection.parts}};
+    return {collection,identity_evidence:{method:'profile_binding',observed_store_id:observed,observed_at:collection.collected_at,parts:collection.parts}};
   }
   async openPromo(refresh=true){
     this.stage='page';
@@ -318,6 +350,7 @@ export class DesktopSession{
       const tab=await chrome.tabs.get(this.tabId);
       await chrome.windows.update(tab.windowId,{focused:true});await chrome.tabs.update(this.tabId,{active:true});
       if(this.job.kind==='login')return {source_directory:this.job.source_directory};
+      if(this.job.kind==='verify'){await this.reload();return await this.verifyStoreDetails();}
       if(this.job.kind==='agent.collect_orders'){
         const result=await collectOrders(this);
         return {...result,source_directory:this.job.source_directory,observed_store_id:result.identity_evidence.observed_store_id};
@@ -336,7 +369,7 @@ export class DesktopSession{
       if(this.job.automatic_navigation)await this.reload();
       this.stage='identity';
       const frame=(await this.send('Page.getFrameTree')).frameTree.frame;
-      await this.evaluate(frame,pageIdentityRegion,{action:'dispose'});
+      if(!this.job.kind.startsWith('agent.collect_'))await this.evaluate(frame,pageIdentityRegion,{action:'dispose'});
       if(['agent.promotion_write','agent.promotion_read'].includes(this.job.kind))return await executePromotion(this);
       if(!this.job.kind.startsWith('agent.collect_')){
         const observed=await this.headerIdentity();
@@ -363,7 +396,7 @@ export class DesktopSession{
       this.network=null;
       // Detach only. User tabs and windows stay open, including failure cases.
       if(this.attached){
-        try{const frame=(await this.send('Page.getFrameTree')).frameTree.frame;await this.evaluate(frame,pageIdentityRegion,{action:'dispose'});}catch{/* document may have navigated or detached */}
+        try{if(this.region&&!this.job.kind.startsWith('agent.collect_')){const frame=(await this.send('Page.getFrameTree')).frameTree.frame;await this.evaluate(frame,pageIdentityRegion,{action:'dispose'});}}catch{/* document may have navigated or detached */}
         for(const sessionId of [undefined,...this.sessions])await chrome.debugger.sendCommand(this.source(sessionId),'Network.setCacheDisabled',{cacheDisabled:false}).catch(()=>{});
       }
       if(this.onEvent)chrome.debugger.onEvent.removeListener(this.onEvent);

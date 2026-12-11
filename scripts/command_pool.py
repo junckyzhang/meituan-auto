@@ -4,8 +4,8 @@ from contextlib import AsyncExitStack
 
 
 class CommandPool:
-    def __init__(self, limit=2):
-        if type(limit) is not int or not 1 <= limit <= 8:
+    def __init__(self, limit=None):
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 8):
             raise ValueError('concurrency must be between 1 and 8')
         self.limit = limit
         self.tasks = set()
@@ -14,7 +14,7 @@ class CommandPool:
     @property
     def available(self):
         # Completed tasks are drained before admitting new claims.
-        return len(self.tasks) < self.limit
+        return self.limit is None or len(self.tasks) < self.limit
 
     def submit(self, command, handler):
         if not self.available:
@@ -28,9 +28,6 @@ class CommandPool:
                 ('profile', str(command['chrome_profile_id']))}
         if command.get('source_directory'):
             keys.add(('desktop', command['source_directory']))
-        else:
-            # Legacy managed verification can update a shared identity-rule file.
-            keys.add(('managed-identity',))
         async with AsyncExitStack() as stack:
             for key in sorted(keys):
                 await stack.enter_async_context(self.locks.setdefault(key, asyncio.Lock()))

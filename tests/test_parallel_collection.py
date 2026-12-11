@@ -17,6 +17,26 @@ def command(store='a', profile='Profile 2', **updates):
 
 
 class ParallelCollectionTests(IsolatedAsyncioTestCase):
+    async def test_default_worker_starts_all_distinct_profiles_before_any_receipt(self):
+        jobs = deque(command(str(i), f'Profile {i}') for i in range(12))
+        client = Mock()
+        client.claim.side_effect = lambda host: jobs.popleft() if jobs else None
+        started = set()
+        all_running = asyncio.Event()
+        async def execute(job):
+            started.add(job['source_directory'])
+            if len(started) == 12:
+                all_running.set()
+            await asyncio.Event().wait()
+        owner = Mock(execute=execute)
+        worker = asyncio.create_task(serve_commands(owner, client, 'host', Mock()))
+        try:
+            await asyncio.wait_for(all_running.wait(), 3)
+            client.post.assert_not_called()
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
     async def test_two_stores_are_running_before_either_finishes_and_capacity_is_bounded(self):
         pool=CommandPool(2);started=set();both=asyncio.Event();release=asyncio.Event()
         async def run(job):

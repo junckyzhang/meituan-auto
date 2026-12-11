@@ -356,7 +356,28 @@ class BrowserService:
                                           identity_diagnostic(data.get('identity_diagnostic'), channel['external_store_id']),
                                           collection_failure(data.get('collection_failure')))
             evidence = None
-            if session['source_directory'] and command['kind'] != 'login':
+            if command['kind'] == 'verify' and channel['platform'] == 'meituan':
+                observed = data.get('observed_store_id')
+                try:
+                    evidence = validate_identity_evidence(data.get('identity_evidence'), observed, method='store_details')
+                except DomainError as exc:
+                    return self.fail_identity(c, command, session, exc.code, 'identity')
+                previous = channel['external_store_id'] or ''
+                if previous != observed:
+                    if previous.isascii() and previous.isdigit():
+                        return self.fail_identity(c, command, session, 'STORE_MISMATCH', 'identity')
+                    from sqlalchemy.exc import IntegrityError
+                    try:
+                        with c.begin_nested():
+                            execute(c, """UPDATE channel_stores SET external_store_id=:observed,version=version+1
+                                WHERE id=:id""", observed=observed, id=channel['id'])
+                    except IntegrityError:
+                        return self.fail_identity(c, command, session, 'STORE_ID_ALREADY_BOUND', 'identity')
+                    execute(c, """UPDATE browser_sessions SET status='identity_unverified',last_verified_at=NULL
+                        WHERE channel_store_id=:id AND status<>'revoked'""", id=channel['id'])
+                    channel['external_store_id'] = observed
+                    self.service.audit(c, actor, 'channel.store_id_verified', channel['id'])
+            elif (session['source_directory'] and command['kind'] != 'login') or (command['kind'] in COLLECTIONS and data.get('identity_evidence')):
                 try:
                     if data.get('observed_store_id') != channel['external_store_id']:
                         raise DomainError('STORE_MISMATCH', '数据所属门店与绑定不符', 409)
@@ -390,9 +411,13 @@ class BrowserService:
                 except DomainError as exc:
                     return self.fail_identity(c, command, session, exc.code, 'metrics')
             status = "login_required" if command["kind"] == "login" else verified_status(channel["external_store_id"], data.get("observed_store_id"))
-            execute(c, """UPDATE browser_sessions SET status=:status,session_version=session_version+1,
-                last_verified_at=CASE WHEN :status='ready' THEN now() ELSE NULL END WHERE cookie_id=:id""",
-                status=status, id=session["cookie_id"])
+            from_binding = command['kind'] in COLLECTIONS and (evidence or {}).get('method') == 'profile_binding'
+            if from_binding:
+                status = session['status']
+            else:
+                execute(c, """UPDATE browser_sessions SET status=:status,session_version=session_version+1,
+                    last_verified_at=CASE WHEN :status='ready' THEN now() ELSE NULL END WHERE cookie_id=:id""",
+                    status=status, id=session["cookie_id"])
             result = {"session_status": status, "cookie_id": str(session["cookie_id"]),
                       "chrome_profile_id": str(session["chrome_profile_id"]),
                       "chrome_profile_name": session["chrome_profile_name"],
@@ -401,7 +426,7 @@ class BrowserService:
             if evidence:
                 result['identity_evidence'] = evidence
             if promotion_result is not None:result['promotion_result']=promotion_result
-            success = command["kind"] == "login" or status == "ready"
+            success = from_binding or command["kind"] == "login" or status == "ready"
             if snapshot is not None:
                 if snapshot['dataset']=='orders':
                     from backend.app.orders import persist_orders

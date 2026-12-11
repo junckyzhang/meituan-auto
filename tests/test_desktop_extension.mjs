@@ -66,13 +66,13 @@ function environment({store='12345',missing=false,status=200,partStatus={},inval
         if(method==='Network.getResponseBody')return {body:JSON.stringify(responses.get(params.requestId))};
         return {};
       }}};
-  const job={kind:'verify',expected_store_id:'mt179070g',source_directory:'Profile 2',duration_seconds:200,rule:{status:'broken-old-layout'}};
+  const job={kind:'agent.inspect',expected_store_id:'mt179070g',source_directory:'Profile 2',duration_seconds:200,rule:{status:'broken-old-layout'}};
   const session=new DesktopSession(7,job,async()=>{});
   chrome.tabs.create=async data=>{Object.assign(tab,data);loader++;emit();calls.push(['create',data]);return {...tab};};
   session.learn=async()=>assert.fail('must not require another ID selection');
   return {calls,session,tab,eventListeners,detachListeners,promotionCache,setDataset:value=>{dataset=value;}};
 }
-test('verification reads the current header without navigation, network probe or DOM picker',async()=>{
+test('inspection reads the current header without navigation, network probe or DOM picker',async()=>{
   const {session,calls,eventListeners,detachListeners}=environment();session.job.rule=null;
   const result=await session.run();
   assert.equal(result.identity_evidence.observed_store_id,'mt179070g');
@@ -85,6 +85,16 @@ test('verification reads the current header without navigation, network probe or
   assert.equal(calls.some(c=>c[0]==='Page.reload'),false);
   assert.deepEqual(calls.at(-1),['detach',{tabId:7}]);
   assert.equal(eventListeners.size,0);assert.equal(detachListeners.size,0);
+});
+test('binding reads the details field even when the saved ID is a chain login',async()=>{
+  const {session,tab}=environment();
+  tab.url='https://shangoue.meituan.com/#/page/sellercenter/commonWrapper?tabId=20&menuId=800005';
+  session.job.kind='verify';session.job.expected_store_id='chain_demo_123';
+  const evaluate=session.evaluate.bind(session);
+  session.evaluate=(frame,fn,arg)=>fn.name==='storeDetailIds' ? fn('账号 chain_demo_123\n门店ID：001234') : evaluate(frame,fn,arg);
+  const result=await session.run();
+  assert.equal(result.identity_evidence.method,'store_details');
+  assert.equal(result.observed_store_id,'001234');
 });
 test('two consecutive collections reuse the selected tab and tolerate obsolete DOM rules',async()=>{
   const {session,calls}=environment();session.job.kind='agent.collect_traffic';
@@ -150,21 +160,19 @@ test('internal API IDs may differ or be absent when the displayed header matches
     const result=await session.run();
     assert.equal(result.collection.observed_store_id,'mt179070g');
     assert.equal(result.collection.metrics.poi_view_uv,20);
-    assert.equal(result.identity_evidence.method,'page_header');
+    assert.equal(result.identity_evidence.method,'profile_binding');
   }
 });
-test('wrong or ambiguous header blocks collection before opening the data page',async()=>{
-  for(const [options,code] of [[{header:'mt-wrong'},'STORE_MISMATCH'],[{ambiguous:true},'PAGE_STORE_ID_AMBIGUOUS']]){
+test('collection uses the bound store even if the page header is missing or ambiguous',async()=>{
+  for(const options of [{header:null},{header:'different'},{ambiguous:true},{changed:true}]){
     const {session,calls}=environment(options);session.job.kind='agent.collect_traffic';
-    await assert.rejects(session.run(),e=>{
-      assert.equal(e.message,code);assert.equal(e.stage,'identity');
-      assert.equal(e.identityDiagnostic.expected_store_id,'mt179070g');
-      assert.equal(e.identityDiagnostic.candidates[0].source,'page_header');return true;
-    });
-    assert.equal(calls.some(c=>c[0]==='tab'&&c[2].url),false);
-    assert.deepEqual(calls.at(-1),['detach',{tabId:7}]);
+    const result=await session.run();
+    assert.equal(result.collection.observed_store_id,session.job.expected_store_id);
+    assert.equal(result.identity_evidence.method,'profile_binding');
+    assert.ok(!calls.some(c=>c[0]==='Runtime.evaluate'&&c[2].expression.includes('pageIdentityRegion')));
   }
 });
+
 test('missing header fails explicitly without API ID fallback',async()=>{
   const {session}=environment({header:null});
   await session.attach();
@@ -203,12 +211,6 @@ test('automatic tasks refresh the requested page before reading a previously bro
   };
   const result=await session.run();assert.equal(result.collection.metrics.poi_view_uv,20);
   assert.equal(calls.filter(c=>c[0]==='Page.reload').length,1);
-});
-test('store changes during collection and restored-but-changed header never produce a snapshot',async()=>{
-  for(const [options,code] of [[{headerAfter:'mt-other'},'STORE_MISMATCH'],[{changed:true},'PAGE_STORE_CHANGED']]){
-    const {session}=environment(options);session.job.kind='agent.collect_traffic';
-    await assert.rejects(session.run(),e=>e.message===code&&e.stage==='identity');
-  }
 });
 test('authentication and cached data errors still stop collection',async()=>{
   for(const [options,code] of [[{status:401},'LOGIN_REQUIRED'],[{cached:true},'RESPONSE_IDENTITY_STALE']]){
@@ -326,9 +328,9 @@ test('analyst traffic then promotion repeatedly preserves the live nested promot
 test('traffic timeout retains its entry for the next task but identity failure clears it',async()=>{
   const env=environment({currentUrl:liveShell,otherTab:true,menuCount:0});env.session.job.kind='agent.collect_traffic';env.session.deadline=Date.now()+34000;
   await assert.rejects(env.session.run(),/COLLECTION_TIMEOUT/);assert.notEqual(env.tab.url,liveShell);assert.equal(Object.keys(env.promotionCache).length,1);
-  const bad=environment({currentUrl:liveShell,headerAfter:'wrong'});bad.session.job.kind='agent.collect_traffic';
+  const bad=environment({currentUrl:liveShell,headerAfter:'wrong'});bad.session.job.kind='agent.inspect';bad.session.job.automatic_navigation=true;
   await assert.rejects(bad.session.run(),/STORE_MISMATCH/);
-  assert.notEqual(bad.tab.url,liveShell);assert.equal(Object.keys(bad.promotionCache).length,0);
+  assert.equal(Object.keys(bad.promotionCache).length,0);
 });
 
 

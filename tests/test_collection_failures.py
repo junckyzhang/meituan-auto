@@ -40,7 +40,7 @@ class CollectionFailureTests(TestCase):
                 self.assertNotIn('订单页面未能加载完成', line)
 
     def test_retry_metadata_is_bounded_and_does_not_accept_raw_payloads(self):
-        value={'attempts':3,'wait_seconds':[40,40,30],'cause_code':'COLLECTION_TIMEOUT'}
+        value={'attempts':3,'wait_seconds':[40,50,60],'cause_code':'COLLECTION_TIMEOUT'}
         self.assertEqual(collection_failure(value),value)
         for change in ({'attempts':True},{'attempts':4},{'wait_seconds':120},{'cause_code':'https://private'},
                        {'body':'private'},{'cause_code':[]},{'wait_seconds':True},
@@ -49,7 +49,7 @@ class CollectionFailureTests(TestCase):
             self.assertIsNone(collection_failure(dict(value,**change)))
         self.assertIsNone(collection_failure(None))
         for attempts in (1,2,3):
-            wait=[40,40,30][:attempts]
+            wait=[40,50,60][:attempts]
             self.assertEqual(collection_failure(dict(value,attempts=attempts,wait_seconds=wait))['wait_seconds'],wait)
 
     def test_legacy_retry_receipts_and_history_remain_supported(self):
@@ -70,7 +70,7 @@ class CollectionFailureTests(TestCase):
         ns={'json':json,'IDENTITY_STAGES':IDENTITY_STAGES,
             'execute':lambda c,sql,**p:writes.append((sql,p))}
         exec(compile(ast.Module(body=[node],type_ignores=[]),'browser_service.py','exec'),ns)
-        owner=MagicMock();failure={'attempts':3,'wait_seconds':[40,40,30],'cause_code':'COLLECTION_TIMEOUT'}
+        owner=MagicMock();failure={'attempts':3,'wait_seconds':[40,50,60],'cause_code':'COLLECTION_TIMEOUT'}
         result=ns['fail_identity'](owner,None,{'id':'cmd','kind':'agent.collect_promo'},
             {'cookie_id':'cookie'},'COLLECTION_TIMEOUT','response',None,failure)
         stored=json.loads(next(p['result'] for sql,p in writes if 'result' in p))
@@ -82,7 +82,7 @@ class CollectionFailureTests(TestCase):
         cycle.update(id='cycle',workspace_id='ws',trigger_source='automatic')
         records=[r for r in records if r['command_id'] not in cycle['commands'].values()]
         saved={};queries=[]
-        failure={'attempts':3,'wait_seconds':[40,40,30],'cause_code':'COLLECTION_TIMEOUT'}
+        failure={'attempts':3,'wait_seconds':[40,50,60],'cause_code':'COLLECTION_TIMEOUT'}
         def one(c,sql,**p):
             if 'SELECT id FROM agent_reports' in sql:return None
             if 'FROM agent_cycles' in sql:return previous
@@ -111,8 +111,8 @@ class CollectionFailureTests(TestCase):
             self.assertIn(scope,sql)
         self.assertEqual(len(saved['collection_errors']),2)
         self.assertIsNone(saved['table']['poi_view_uv']);self.assertIsNone(saved['table']['ad_cost'])
-        self.assertIn('全店流量采集失败：依次等待40/40/30秒，刷新重试2次',saved['broadcast_text'])
-        self.assertIn('推广数据采集失败：依次等待40/40/30秒，刷新重试2次',saved['broadcast_text'])
+        self.assertIn('全店流量采集失败：依次等待40/50/60秒，刷新重试2次',saved['broadcast_text'])
+        self.assertIn('推广数据采集失败：依次等待40/50/60秒，刷新重试2次',saved['broadcast_text'])
         owner.delivery.assert_called_once()
 
     def test_failed_traffic_continues_to_promotion_and_both_failed_finish(self):

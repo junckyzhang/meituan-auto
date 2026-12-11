@@ -59,7 +59,7 @@ async function poll(){
       if(job.protocol!==3||job.automatic_navigation!==true)throw Error('BROWSER_WORKER_UPDATE_REQUIRED');
       if(job.source_directory!==connection.source_directory)throw Error('SOURCE_PROFILE_ACK_MISMATCH');
       if(!['login','verify','agent.inspect','agent.collect_traffic','agent.collect_promo','agent.collect_products','agent.collect_orders','agent.promotion_write','agent.promotion_read'].includes(job.kind))throw Error('CAPABILITY_UNAVAILABLE');
-      if(job.kind!=='login'&&(!job.expected_store_id||typeof job.expected_store_id!=='string'))throw Error('STORE_ID_REQUIRED');
+      if(!['login','verify'].includes(job.kind)&&(!job.expected_store_id||typeof job.expected_store_id!=='string'))throw Error('STORE_ID_REQUIRED');
       const active=async()=>{const status=await post('/active',{id:job.id},connection.token);if(!status.active)throw Error('DESKTOP_OPERATION_TIMEOUT');};
       const tab=await prepareAutomationTab(chrome,job,active);
       const key=regionStorageKey(job.expected_store_id),saved=await chrome.storage.local.get(key);

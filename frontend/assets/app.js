@@ -22,18 +22,20 @@ function badge(text, cls=''){return el('span',`badge ${cls}`,text);}
 function admin(){return state.data?.member.role==='admin';}
 function writable(){return state.data?.member.role!=='viewer';}
 function notify(message,error=false){if(error){$('#alert').hidden=false;$('#alert').textContent=message;return;}const toast=$('#toast');toast.textContent=message;toast.hidden=false;setTimeout(()=>toast.hidden=true,4500);}
+function accessHeaders(){
+  return state.token ? {Authorization:`Bearer ${state.token}`} : {'X-Workbench-Local':'1'};
+}
 async function api(path,method='GET',body,extra={}){
   let response;
-  try{response=await fetch(path,{method,headers:{'Content-Type':'application/json',...(state.token?{Authorization:`Bearer ${state.token}`} : {}),...extra},body:body===undefined?undefined:JSON.stringify(body)});}catch{throw new Error('暂时连接不到本地服务，请检查后台是否启动。');}
+  try{response=await fetch(path,{method,headers:{'Content-Type':'application/json',...accessHeaders(),...extra},body:body===undefined?undefined:JSON.stringify(body)});}catch{throw new Error('暂时连接不到本地服务，请检查后台是否启动。');}
   let value;try{value=await response.json();}catch{throw new Error('服务未返回有效结果，请检查启动状态。');}
   if(!response.ok){if(response.status===401 && path!=='/local/bootstrap'){state.token='';sessionStorage.removeItem('ops-token');if(!$('#auth-dialog').open)$('#auth-dialog').showModal();}const error=new Error(value.message||'操作未完成');error.code=value.code;error.status=response.status;throw error;}
   return value;
 }
 async function refresh(){
-  if(!state.token){if(!$('#auth-dialog').open)$('#auth-dialog').showModal();return;}
   $('#connection').textContent='更新中';
   try{state.data=await api('/local/overview');$('#workspace-name').textContent=state.data.workspace.name;$('#member-name').textContent=state.data.member.name;$('#connection').textContent='已连接';$('#connection').className='badge good';$('#alert').hidden=true;await render();}
-  catch(error){$('#connection').textContent='连接异常';$('#connection').className='badge bad';notify(error.message,true);}
+  catch(error){if(error.status===401)return;$('#connection').textContent='连接异常';$('#connection').className='badge bad';notify(error.message,true);}
 }
 function empty(title,description,action){return append(el('div','empty'),el('div','empty-icon','◇'),el('h3','',title),el('p','',description),action);}
 function stat(label,value,hint){return append(el('div','stat'),el('div','stat-label',label),el('div','stat-value',String(value)),el('div','stat-hint',hint));}
@@ -51,8 +53,11 @@ function showForm(title,fields,submit,label='保存'){
 function storeOptions(){return state.data.physical_stores.filter(s=>!s.archived).map(s=>[s.id,s.name]);}
 function operatorStoreOptions(person){return storeOptions().filter(([id])=>!state.data.operators.some(o=>o.id!==person.id&&o.physical_store_ids.includes(id)));}
 function newPhysical(){showForm('新增实体门店',[{name:'name',label:'门店名称',required:true},{name:'address',label:'地址',max:500}],data=>api('/local/physical-stores','POST',data));}
+function editPhysical(store){
+  showForm('编辑门店',[{name:'name',label:'门店名称',value:store.name,required:true},{name:'address',label:'地址',value:store.address,max:500}],d=>api(`/local/physical-stores/${store.id}`,'PATCH',{...d,version:store.version}));
+}
 function newChannel(store){showForm(`为「${store.name}」新增渠道门店`,[{name:'platform',label:'线上渠道',options:Object.entries(platforms)},{name:'name',label:'渠道门店名称',required:true},{name:'external_store_id',label:'平台门店 ID',hint:'可稍后核验；保存 ID 不代表已验证登录。',max:128}],async data=>{const channel=await api(`/local/physical-stores/${store.id}/channels`,'POST',{...data,external_store_id:data.external_store_id||null});pendingCanvasReveal='channel:'+channel.id;});}
-function newAgent(channelId){const choices=state.data.channel_stores.filter(c=>!c.archived).map(c=>[c.id,`${c.name} · ${platforms[c.platform]}`]);if(!choices.length){notify('请先创建渠道门店。');return;}showForm('新增渠道店专属 Agent',[{name:'channel',label:'所属渠道门店',options:choices,value:channelId},{name:'kind',label:'Agent 类型',options:Object.entries(kinds)}],async d=>{const agent=await api(`/local/channels/${d.channel}/agents`,'POST',{kind:d.kind});pendingCanvasReveal='agent:'+agent.id;if(state.tab==='canvas')$('#detail-dialog').close();});}
+function newAgent(channelId){const choices=state.data.channel_stores.filter(c=>!c.archived).map(c=>[c.id,`${c.name} · ${platforms[c.platform]}`]);if(!choices.length){notify('请先创建渠道门店。');return;}showForm('新增渠道店专属 Agent',[{name:'channel',label:'所属渠道门店',options:choices,value:channelId},{name:'kind',label:'Agent 类型',options:Object.entries(kinds)}],async d=>{const agent=await api(`/local/channels/${d.channel}/agents`,'POST',{kind:d.kind});pendingCanvasReveal='agent:'+agent.id;state.tab='canvas';$('#detail-dialog').close();});}
 function newOperator(){showForm('新增运营人员',[{name:'name',label:'姓名',required:true}],d=>api('/local/operators','POST',d));}
 function showSecret(token,title='请保存登录凭据'){$('#detail-title').textContent=title;$('#detail-body').replaceChildren(el('p','muted','此凭据只显示一次，用于登录本地工作台。'),el('div','mono secret',token));$('#detail-dialog').showModal();}
 function newMember(){let token;showForm('新增成员',[{name:'name',label:'成员姓名',required:true},{name:'role',label:'角色',options:[['operator','运营人员'],['viewer','只读观察者'],['admin','管理员']]},{name:'physical_store_ids',label:'可访问实体门店',options:storeOptions(),multiple:true,hint:'可按住 Command 多选；管理员始终拥有全部门店。'}],async d=>{const member=await api('/local/members','POST',d);token=member.token;showSecret(token,`${member.name}的登录凭据`);});}
@@ -103,7 +108,7 @@ async function agentDetail(agent){
   body.append(badge(channel?.chrome_profile_id?'Chrome Profile 已绑定':'Chrome Profile 未绑定',channel?.chrome_profile_id?'good':'warn'));
   const identityStatus={ready:'最近门店核验通过',login_required:'登录状态待检查',store_mismatch:'数据所属门店不符',identity_unverified:'尚未取得有效门店证据'};
   body.append(badge(identityStatus[channel?.session_status]||'门店待核验',channel?.session_status==='ready'?'good':'warn'),el('p','field-help',gate.message));
-  if(channel?.identity_evidence)body.append(el('p','field-help',`核验来源：${channel.identity_evidence.method==='page_header'?'页面右上角门店 ID':'历史接口核验（需重新核验）'} · 门店 ID ${channel.identity_evidence.observed_store_id} · ${new Date(channel.identity_evidence.observed_at).toLocaleString('zh-CN')}`));
+  if(channel?.identity_evidence)body.append(el('p','field-help',`核验来源：${channel.identity_evidence.method==='profile_binding'?'已绑定 Chrome 资料':channel.identity_evidence.method==='store_details'?'门店资料页':channel.identity_evidence.method==='page_header'?'页面右上角门店 ID':'历史接口核验（需重新核验）'} · 门店 ID ${channel.identity_evidence.observed_store_id} · ${new Date(channel.identity_evidence.observed_at).toLocaleString('zh-CN')}`));
   body.append(el('p','',`平台门店 ID · ${channel?.external_store_id||'未填写'}`));
   if(channel?.identity_diagnostic)body.append(identityDiagnosticView(channel.identity_diagnostic));
   if(channel?.last_verified_at&&channel.session_status==='ready')body.append(el('p','field-help',`最近核验：${new Date(channel.last_verified_at).toLocaleString('zh-CN')}`));
@@ -207,12 +212,12 @@ async function downloadOrders(channelId,day,commandId,kind){
     }
     path+='?'+query;
   }
-  const response=await fetch(path,{headers:{Authorization:`Bearer ${state.token}`}});
+  const response=await fetch(path,{headers:accessHeaders()});
   if(!response.ok){let error;try{error=await response.json();}catch{}throw new Error(error?.message||'订单表下载失败');}
   const url=URL.createObjectURL(await response.blob()),link=el('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function downloadCollection(channelId){
-  const response=await fetch(`/local/channels/${channelId}/collection.xlsx`,{headers:{Authorization:`Bearer ${state.token}`}});
+  const response=await fetch(`/local/channels/${channelId}/collection.xlsx`,{headers:accessHeaders()});
   if(!response.ok){let error;try{error=await response.json();}catch{}throw new Error(error?.message||'采集表下载失败');}
   const url=URL.createObjectURL(await response.blob()),link=el('a');link.href=url;link.download='meituan_data.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
@@ -227,7 +232,7 @@ async function renderCanvas(){
     $('#main-panel').append(recovery);
   }
   const actions={operator:operatorDetail,channel:channelDetail,agent:agentDetail};
-  if(admin())Object.assign(actions,{addPhysical:newPhysical,addChannel:newChannel,connect:connectCanvasRelation,chooseConnection:chooseCanvasConnection});
+  if(admin())Object.assign(actions,{addPhysical:newPhysical,editPhysical,addChannel:newChannel,connect:connectCanvasRelation,chooseConnection:chooseCanvasConnection});
   if(writable()){actions.addAgent=newAgent;actions.login=loginChannel;}
   const revealId=pendingCanvasReveal;
   canvasController=await mountCanvas($('#main-panel'),{data:state.data,api,notify,actions,revealId});
@@ -267,7 +272,7 @@ function renderStores(){
   const draw=()=>{list.replaceChildren();const q=search.value.trim().toLowerCase();const filtered=stores.filter(s=>!q||`${s.name} ${s.address} ${channels.filter(c=>c.physical_store_id===s.id).map(c=>c.name+platforms[c.platform]).join(' ')}`.toLowerCase().includes(q));
     if(!stores.length){list.append(empty('从第一家实体门店开始','创建实体门店后，绑定美团、淘宝闪购或京东秒送店铺。',admin()?button('＋ 新增实体门店',newPhysical,'primary'):null));return;}
     if(!filtered.length){list.append(empty('没有找到匹配的门店','试试其他名称或渠道。'));return;}
-    for(const store of filtered){const card=el('article','store-card');const title=append(el('div','store-title'),el('span','store-symbol','▥'),append(el('div'),el('h3','',store.name),el('div','store-sub',store.address||'地址未填写')));const actions=el('div','actions');if(store.archived)actions.append(badge('已归档'));else if(admin()){actions.append(button('编辑',()=>showForm('编辑门店',[{name:'name',label:'门店名称',value:store.name,required:true},{name:'address',label:'地址',value:store.address,max:500}],d=>api(`/local/physical-stores/${store.id}`,'PATCH',{...d,version:store.version}))),button('＋ 渠道门店',()=>newChannel(store)));}
+    for(const store of filtered){const card=el('article','store-card');const title=append(el('div','store-title'),el('span','store-symbol','▥'),append(el('div'),el('h3','',store.name),el('div','store-sub',store.address||'地址未填写')));const actions=el('div','actions');if(store.archived)actions.append(badge('已归档'));else if(admin()){actions.append(button('编辑',()=>editPhysical(store)),button('＋ 渠道门店',()=>newChannel(store)));}
       card.append(append(el('div','store-heading'),title,actions));const grid=el('div','channel-grid');const children=channels.filter(c=>c.physical_store_id===store.id);if(!children.length)grid.append(append(el('div','empty compact'),el('p','','还没有渠道门店，点击上方「＋ 渠道门店」开始绑定。')));
       for(const channel of children){const n=el('div','channel');n.append(append(el('div','channel-top'),el('span',`platform ${channel.platform}`,platforms[channel.platform]),el('div','channel-name',channel.name)),el('p','muted',channel.external_store_id?`平台 ID · ${channel.external_store_id}`:'平台门店 ID 待核验'));n.append(append(el('div'),badge(channel.archived?'已归档':channel.cookie_id?(statuses[channel.session_status]||channel.session_status):'未分配会话',channel.session_status==='ready'?'good':'warn')));n.append(append(el('div','channel-footer'),el('span','agent-mini',`${agents.filter(a=>a.channel_store_id===channel.id).length} 个专属 Agent`),!channel.archived&&!store.archived?button('画布定位',()=>locateChannel(channel)):null,button('管理门店 →',()=>channelDetail(channel))));grid.append(n);}
       card.append(grid);list.append(card);
@@ -325,8 +330,9 @@ Object.assign(browserErrors,{
   PAGE_STORE_REGION_INVALID:'目标页面的门店信息暂不可读；扩展已尝试自动重新定位，请检查登录或页面加载状态。',
   PAGE_STORE_READ_FAILED:'读取页面右上角门店 ID 的脚本执行失败。请将连接扩展重新加载到 1.3.0 或更新版本后重试。',
   DESKTOP_PAGE_SCRIPT_FAILED:'商家页面操作脚本执行失败，请更新连接扩展后重试。',
-  STORE_MISMATCH:'页面右上角显示的门店 ID 与工作台登记值不一致，请查看核对明细。旧版任务的接口核验结果请以重新核验为准。',
-  PAGE_STORE_ID_MISSING:'未读到页面右上角的门店 ID。请确保该区域已加载且可见，再重试；不会用接口内部 ID 替代。',
+  STORE_ID_ALREADY_BOUND:'这个门店 ID 已绑定其他渠道门店，请核对 Chrome 中选中的门店。',
+  STORE_MISMATCH:'实际门店 ID 与工作台登记值不一致，请核对当前门店。',
+  PAGE_STORE_ID_MISSING:'未读到门店 ID。绑定核验时请确认门店资料页已加载并显示「门店ID」和数字编号。',
   PAGE_STORE_ID_AMBIGUOUS:'页面右上角发现多个门店 ID，无法确定当前门店。请关闭门店切换列表后重试。',
   PAGE_STORE_CHANGED:'采集过程中页面右上角门店 ID 发生变化，本次数据未入库。请保持目标门店不变后重试。',
   RESPONSE_IDENTITY_AMBIGUOUS:'本次数据携带不同类型的门店 ID，数值不一致，尚不能确定对应关系。请查看核对明细；数据未入库。',
@@ -424,7 +430,7 @@ async function loginChannel(channel){
 }
 async function verifyChannel(channel){
   const command=await api(`/local/channels/${channel.id}/browser/verify`,'POST',{});
-  notify(channel.source_directory?'正在通过此 Profile 的只读业务响应核验门店，无需点选 ID。':'正在核验 Chrome 页面所属门店。');
+  notify(channel.platform==='meituan'?'正在读取所选浏览器中门店资料页的「门店ID」。':'正在核验 Chrome 页面所属门店。');
   try{await waitBrowser(command);notify('门店已核验，所有专属 Agent 将使用此 Chrome 资料和 cookie ID。');}
   finally{await refresh();await channelDetail(state.data.channel_stores.find(c=>c.id===channel.id)||channel);}
 }
@@ -449,4 +455,9 @@ $('#form-close').onclick=$('#form-cancel').onclick=()=>$('#form-dialog').close()
 function authMode(setup){state.setup=setup;$('#setup-fields').hidden=!setup;$('#auth-login').classList.toggle('selected',!setup);$('#auth-setup').classList.toggle('selected',setup);$('#auth-submit').textContent=setup?'初始化工作空间':'进入工作台';$('#auth-hint').textContent=setup?'初始化口令位于本地 .env 的 BOOTSTRAP_TOKEN，仅首次使用需要。':'登录凭据由初始化流程或管理员创建，不是美团账号密码。';$('#credential').value='';$('#auth-error').textContent='';}
 $('#auth-login').onclick=()=>authMode(false);$('#auth-setup').onclick=()=>authMode(true);$('#auth-dialog').addEventListener('cancel',event=>{if(!state.token)event.preventDefault();});
 $('#auth-form').onsubmit=async event=>{event.preventDefault();$('#auth-submit').disabled=true;$('#auth-error').textContent='';try{pendingCanvasReveal=null;await renderQueue.catch(()=>{});if(canvasController){await canvasController.dispose({discard:true});canvasController=null;}let generated=null;if(state.setup){const form=new FormData(event.target);const result=await api('/local/bootstrap','POST',{workspace_name:form.get('workspace_name'),admin_name:form.get('admin_name')},{'X-Bootstrap-Token':$('#credential').value.trim()});state.token=result.token;generated=result.token;}else state.token=$('#credential').value.trim();await api('/local/overview');sessionStorage.setItem('ops-token',state.token);$('#credential').value='';$('#auth-dialog').close();await refresh();if(generated)showSecret(generated,'管理员登录凭据');}catch(error){state.token='';$('#auth-error').textContent=error.message;}finally{$('#auth-submit').disabled=false;}};
-refresh();
+const hadSavedLogin = Boolean(state.token);
+await refresh();
+if(hadSavedLogin && !state.token){
+  $('#auth-dialog').close();
+  await refresh();
+}

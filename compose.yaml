@@ -48,6 +48,9 @@ services:
     restart: "no"
   web:
     <<: *service
+    environment:
+      <<: *environment
+      LOCAL_ADMIN_ACCESS: ${LOCAL_ADMIN_ACCESS:-0}
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:

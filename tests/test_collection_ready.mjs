@@ -54,27 +54,27 @@ for(const dataset of ['traffic','promo']){
     assert.equal(f.stats().reloads,1);assert.ok(f.stats().clock>=39000&&f.stats().clock<40000);
   });
   test(`${dataset}: refresh exactly once after 40 seconds then collect`,async()=>{
-    const f=fixture(dataset,{respond:(t,n)=>n===2&&t>=79000,ready:(t,n)=>n===2});
+    const f=fixture(dataset,{respond:(t,n)=>n===2&&t>=89000,ready:(t,n)=>n===2});
     await collectReady(f.session,dataset,f.options);
-    assert.equal(f.stats().reloads,2);assert.ok(f.stats().clock>=79000&&f.stats().clock<80000);
+    assert.equal(f.stats().reloads,2);assert.ok(f.stats().clock>=89000&&f.stats().clock<90000);
   });
-  test(`${dataset}: second retry can succeed at 109 seconds`,async()=>{
-    const f=fixture(dataset,{respond:(t,n)=>n===3&&t>=109000,ready:(t,n)=>n===3});
+  test(`${dataset}: second retry can succeed at 149 seconds`,async()=>{
+    const f=fixture(dataset,{respond:(t,n)=>n===3&&t>=149000,ready:(t,n)=>n===3});
     await collectReady(f.session,dataset,f.options);
-    assert.equal(f.stats().reloads,3);assert.ok(f.stats().clock>=109000&&f.stats().clock<110000);
+    assert.equal(f.stats().reloads,3);assert.ok(f.stats().clock>=149000&&f.stats().clock<150000);
   });
-  test(`${dataset}: fail after 40/40/30 second loading windows`,async()=>{
+  test(`${dataset}: fail after 40/50/60 second loading windows`,async()=>{
     const f=fixture(dataset,{respond:()=>false,ready:()=>false});
     await assert.rejects(collectReady(f.session,dataset,f.options),e=>{
       assert.equal(e.message,'DESKTOP_PAGE_LOAD_TIMEOUT');
-      assert.deepEqual(e.collectionFailure,{attempts:3,wait_seconds:[40,40,30],cause_code:'DESKTOP_PAGE_LOAD_TIMEOUT'});return true;
+      assert.deepEqual(e.collectionFailure,{attempts:3,wait_seconds:[40,50,60],cause_code:'DESKTOP_PAGE_LOAD_TIMEOUT'});return true;
     });
-    assert.deepEqual(f.stats(),{clock:110000,reloads:3});assert.equal(f.session.network,null);
+    assert.deepEqual(f.stats(),{clock:150000,reloads:3});assert.equal(f.session.network,null);
   });
   test(`${dataset}: loaded page without data is a data timeout`,async()=>{
     const f=fixture(dataset,{respond:()=>false});
     await assert.rejects(collectReady(f.session,dataset,f.options),e=>e.message==='COLLECTION_TIMEOUT'&&e.collectionFailure.attempts===3);
-    assert.deepEqual(f.stats(),{clock:110000,reloads:3});
+    assert.deepEqual(f.stats(),{clock:150000,reloads:3});
   });
   test(`${dataset}: late first-attempt response cannot supply the retry`,async()=>{
     const f=fixture(dataset,{respond:()=>false,onReload:({reloads,emit,handlers})=>{
@@ -95,7 +95,7 @@ test('incomplete traffic response retries then reports missing metric',async()=>
 });
 test('authentication and store mismatch stop without a refresh retry',async()=>{
   for(const code of ['STORE_MISMATCH','LOGIN_REQUIRED']){
-    const f=fixture('promo');f.session.headerIdentity=async()=>{throw Error(code);};
+    const f=fixture('promo');f.session.check=async()=>{throw Error(code);};
     await assert.rejects(collectReady(f.session,'promo',f.options),new RegExp(code));
     assert.equal(f.stats().reloads,1);
   }
@@ -105,7 +105,7 @@ test('promotion authentication failure is never hidden by valid counters',async(
   await assert.rejects(collectReady(f.session,'promo',f.options),/LOGIN_REQUIRED/);
 });
 
-test('promotion dismisses an overlay before header discovery and then captures fresh data',async()=>{
+test('promotion dismisses an overlay without header discovery and then captures fresh data',async()=>{
   let blocking=true,checks=0,dismissals=0;
   const f=fixture('promo',{respond:()=>!blocking});
   f.session.frames=async()=>[{id:'promo',url:'https://waimaieapp.meituan.com/ad/v1/rpc'}];
@@ -118,10 +118,10 @@ test('promotion dismisses an overlay before header discovery and then captures f
     return true;
   };
   const result=await collectReady(f.session,'promo',f.options);
-  assert.equal(result.collection.metrics.ad_cost,0);assert.equal(dismissals,1);assert.ok(checks>0);
+  assert.equal(result.collection.metrics.ad_cost,0);assert.equal(dismissals,1);assert.equal(checks,0);
   assert.equal(f.stats().reloads,1);
 });
-test('retry refreshes occur at 40s and 80s and each fresh document dismisses its overlay',async()=>{
+test('retry refreshes occur at 40s and 90s and each fresh document dismisses its overlay',async()=>{
   let blocked=false;const refreshAt=[];let dismissed=0;
   const f=fixture('promo',{respond:(t,n)=>!blocked&&n===3,onReload:()=>{blocked=true;refreshAt.push(f.stats().clock);}});
   f.session.frames=async()=>[{id:'main',url:'https://shangoue.meituan.com/'}];
@@ -133,5 +133,5 @@ test('retry refreshes occur at 40s and 80s and each fresh document dismisses its
     return true;
   };
   await collectReady(f.session,'promo',f.options);
-  assert.deepEqual(refreshAt,[0,40000,80000]);assert.equal(dismissed,3);
+  assert.deepEqual(refreshAt,[0,40000,90000]);assert.equal(dismissed,3);
 });

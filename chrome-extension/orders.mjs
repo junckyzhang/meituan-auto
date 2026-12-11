@@ -784,5 +784,5 @@ export async function collectOrders(session,{page=new OrderPage(session),now=()=
     metrics:{target_date:config.target_date,days,errors:[]}};
   // Leave receipt envelopes room within the bridge's 16 MB limit.
   if(new TextEncoder().encode(JSON.stringify(collection)).length>14000000)throw Error('ORDER_RESPONSE_TOO_LARGE');
-  return {collection,identity_evidence:{method:'page_header',observed_store_id:session.job.expected_store_id,observed_at:at,parts:['orders']}};
+  return {collection,identity_evidence:{method:'profile_binding',observed_store_id:session.job.expected_store_id,observed_at:at,parts:['orders']}};
 }

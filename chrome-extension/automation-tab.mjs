@@ -1,4 +1,4 @@
-import {HOME,TRAFFIC,merchant,loginPage,promoPage,promoShellUrl} from './policy.mjs';
+import {HOME,TRAFFIC,STORE_DETAILS,merchant,loginPage,promoPage,promoShellUrl} from './policy.mjs';
 import {ORDER_PAGE} from './orders.mjs';
 import {PRODUCT_PAGE} from './products.mjs';
 import {promotionEntryStore} from './promotion-entry.mjs';
@@ -16,7 +16,7 @@ export function taskPage(job){
   }
   if(job.kind==='agent.collect_orders')return ORDER_PAGE;
   if(job.kind==='agent.collect_products')return PRODUCT_PAGE;
-  return job.kind==='login'?HOME:TRAFFIC;
+  return ['login','verify'].includes(job.kind)?STORE_DETAILS:TRAFFIC;
 }
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function prepareAutomationTab(api,job,active=async()=>{}){

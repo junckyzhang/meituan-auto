@@ -148,17 +148,17 @@ class ExistingWorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_login_opens_original_chrome_without_reading_cookies(self):
         with patch("scripts.chrome_worker.open_login") as launch, patch("scripts.existing_chrome.read_meituan_cookies") as read:
             self.assertEqual(await self.owner.execute(self.command),{"source_directory":"Profile 2"})
-            launch.assert_called_once_with("Profile 2","https://waimaie.meituan.com/")
+            launch.assert_called_once_with("Profile 2","https://shangoue.meituan.com/#/page/sellercenter/commonWrapper?tabId=20&menuId=800005")
             read.assert_not_called()
             self.playwright.chromium.launch_persistent_context.assert_not_called()
 
     async def test_desktop_verify_never_copies_cookies_or_launches_browser(self):
         bridge = MagicMock()
-        bridge.execute = AsyncMock(return_value={'observed_store_id':'store-a','source_directory':'Profile 2','identity_evidence':identity_evidence(parts=[])})
+        bridge.execute = AsyncMock(return_value={'observed_store_id':'12345','source_directory':'Profile 2','identity_evidence':identity_evidence(store='12345',parts=[],method='store_details')})
         self.owner.desktop_bridge = bridge
         with patch('scripts.existing_chrome.read_meituan_cookies') as read:
             result = await self.owner.execute(dict(self.command, kind='verify'))
-            self.assertEqual(result['observed_store_id'], 'store-a')
+            self.assertEqual(result['observed_store_id'], '12345')
             read.assert_not_called()
         self.playwright.chromium.launch.assert_not_called()
         self.playwright.chromium.launch_persistent_context.assert_not_called()

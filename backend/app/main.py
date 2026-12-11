@@ -17,7 +17,7 @@ from backend.app.db import make_engine, one, rows
 from backend.app.domain import DomainError, require_admin
 from backend.app.service import Service
 from backend.app.browser_service import BrowserService
-from backend.app.settings import Settings, REPO_ROOT
+from backend.app.settings import Settings, REPO_ROOT, connector_credential
 
 
 class Input(BaseModel):
@@ -261,9 +261,41 @@ def create_app(settings=None, engine=None):
 
     def actor(request: Request):
         authorization = request.headers.get("authorization", "")
+        if (settings.local_admin_access and not authorization
+                and request.headers.get("sec-fetch-site") == "same-origin"
+                and request.headers.get("x-workbench-local") == "1"
+                and not request.url.path.startswith("/local/browser/hosts/")):
+            with engine.connect() as c:
+                admin = one(c, """SELECT id,workspace_id,name,role FROM members
+                    WHERE active AND role='admin' ORDER BY created_at,id LIMIT 1""")
+            if admin:
+                return admin
         if not authorization.startswith("Bearer ") or len(authorization) > 512:
             raise DomainError("UNAUTHENTICATED", "请先登录工作台", 401)
         return service.actor(authorization[7:])
+
+    def connector_actor(request, host_id):
+        authorization = request.headers.get("authorization", "")
+        if not authorization.startswith("ChromeHost "):
+            return actor(request)
+        expected = connector_credential(settings.bootstrap_token, host_id)
+        if not hmac.compare_digest(authorization.encode(), expected.encode()):
+            raise DomainError("UNAUTHENTICATED", "本机连接程序认证失败", 401)
+        with engine.connect() as c:
+            # A registered host always belongs to its original member.
+            owner = one(c, """SELECT m.id,m.workspace_id,m.role,m.name,m.active FROM chrome_hosts h JOIN members m ON m.id=h.member_id
+                WHERE h.id=:host""", host=host_id)
+            if owner is None:
+                owner = one(c, """SELECT id,workspace_id,role,name,active FROM members WHERE active AND role='admin'
+                    ORDER BY created_at,id LIMIT 1""")
+            if owner is None:
+                raise DomainError("WORKSPACE_PENDING", "等待工作台首次初始化", 425)
+            if not owner["active"] or owner["role"] != "admin":
+                raise DomainError("CONNECTOR_DISABLED", "连接程序所属管理员已停用", 403)
+            return {key: owner[key] for key in ("id", "workspace_id", "role", "name")}
+
+    def registered_connector(request: Request, host_id: str):
+        return connector_actor(request, host_id)
 
     @app.get("/health")
     def health():
@@ -422,11 +454,12 @@ def create_app(settings=None, engine=None):
         return browsers.get(user, command_id)
 
     @app.post("/local/browser/hosts/register")
-    def register_browser(data: ChromeHost, user=Depends(actor)):
+    def register_browser(data: ChromeHost, request: Request):
+        user = connector_actor(request, data.host_id)
         return browsers.host(user, data.host_id, data.name, None if data.profiles is None else [p.model_dump() for p in data.profiles])
 
     @app.post("/local/browser/hosts/{host_id}/claim")
-    def claim_browser(host_id: str, data: BrowserClaim, user=Depends(actor)):
+    def claim_browser(host_id: str, data: BrowserClaim, user=Depends(registered_connector)):
         from backend.app.continuation import resume_browser_work
         resume_browser_work(operations,user,host_id)
         return browsers.claim(user, host_id, supports_existing=data.supports_existing_chrome,
@@ -436,15 +469,15 @@ def create_app(settings=None, engine=None):
                               supports_promotion_write=data.supports_promotion_write)
 
     @app.post('/local/browser/hosts/{host_id}/commands/{command_id}/order-progress')
-    def save_order_progress(host_id:str,command_id:str,data:OrderProgress,user=Depends(actor)):
+    def save_order_progress(host_id:str,command_id:str,data:OrderProgress,user=Depends(registered_connector)):
         return browsers.save_order_progress(user,host_id,command_id,data.model_dump())
 
     @app.post('/local/browser/hosts/{host_id}/commands/{command_id}/permit-write')
-    def permit_promotion(host_id:str,command_id:str,data:WritePermit,user=Depends(actor)):
+    def permit_promotion(host_id:str,command_id:str,data:WritePermit,user=Depends(registered_connector)):
         return browsers.permit_write(user,host_id,command_id,data.lease_token)
 
     @app.post("/local/browser/hosts/{host_id}/commands/{command_id}/complete")
-    def complete_browser(host_id: str, command_id: str, data: BrowserCompletion, background_tasks: BackgroundTasks, user=Depends(actor)):
+    def complete_browser(host_id: str, command_id: str, data: BrowserCompletion, background_tasks: BackgroundTasks, user=Depends(registered_connector)):
         from backend.app.continuation import resume_browser_work
         result=browsers.complete(user, host_id, command_id, data.model_dump())
         background_tasks.add_task(resume_browser_work,operations,user,host_id,command_id)

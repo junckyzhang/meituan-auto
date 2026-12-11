@@ -74,9 +74,32 @@ export function bounds(nodes) {
   return {x,y,width:Math.max(...nodes.map(n=>n.x+n.width))-x,height:Math.max(...nodes.map(n=>n.y+n.height))-y};
 }
 
+// Search adjacent card-sized slots first, then expand around the channel.
+function nearbyAgentPosition(parent, occupied) {
+  const gap = 30;
+  for (let radius = 1; ; radius++) {
+    const slots = [];
+    for (let offset = -radius; offset <= radius; offset++) {
+      slots.push([radius, offset], [-radius, offset]);
+      if (Math.abs(offset) < radius) slots.push([offset, radius], [offset, -radius]);
+    }
+    slots.sort(([ax, ay], [bx, by]) =>
+      (ax*ax + ay*ay) - (bx*bx + by*by) || bx - ax || by - ay);
+    for (const [dx, dy] of slots) {
+      const x = parent.x + dx * (CARD_WIDTH + gap);
+      const y = parent.y + dy * (CARD_HEIGHT + gap);
+      if (Math.abs(x) > 1000000 || Math.abs(y) > 1000000) continue;
+      if (occupied.every(n => x + CARD_WIDTH + gap <= n.x || n.x + n.width + gap <= x ||
+                              y + CARD_HEIGHT + gap <= n.y || n.y + n.height + gap <= y)) {
+        return {x, y};
+      }
+    }
+  }
+}
+
 // Reveal a business object by ID, including when its parent is collapsed or
 // the saved camera points elsewhere. Never change ownership or node positions.
-export function revealNode(data, layout, nodeId, width, height) {
+export function revealNode(data, layout, nodeId, width, height, placeNewAgent=false) {
   const agent=data.agents.find(a=>keyOf('agent',a.id)===nodeId);
   const channel=data.channel_stores.find(c=>keyOf('channel',c.id)===nodeId||c.id===agent?.channel_store_id);
   const storeId=channel?.physical_store_id;
@@ -84,6 +107,18 @@ export function revealNode(data, layout, nodeId, width, height) {
   const graph=buildGraph(data,next);
   const target=graph.nodes.find(n=>n.id===nodeId);
   if(!target)return null;
+  if (placeNewAgent && agent) {
+    const parent = graph.nodes.find(n => n.id === keyOf('channel', channel.id));
+    if (!next.positions[nodeId]) {
+      const expanded = buildGraph(data, {...next, collapsed: []});
+      const occupied = [...graph.nodes, ...expanded.nodes].filter(n => n.id !== nodeId);
+      const point = nearbyAgentPosition(parent, occupied);
+      next.positions = {...next.positions, [nodeId]: point};
+      Object.assign(target, point);
+    }
+    next.viewport = fitViewport([parent, target], width, height);
+    return {layout: next, graph, target};
+  }
   // Fit only the target, not all 1,000+ nodes; keep it readable and centered.
   next.viewport=fitViewport([target],width,height);
   return {layout:next,graph,target};

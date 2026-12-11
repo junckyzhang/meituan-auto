@@ -2,13 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
-import {BASE,pairingNonce,TRAFFIC,HOME} from '../chrome-extension/policy.mjs';
+import {BASE,pairingNonce,TRAFFIC,HOME,STORE_DETAILS} from '../chrome-extension/policy.mjs';
 import {regionStorageKey} from '../chrome-extension/identity-region.mjs';
 import {prepareAutomationTab,automationTabKey,taskPage,DEFAULT_PROMO} from '../chrome-extension/automation-tab.mjs';
 import {promotionEntryStore} from '../chrome-extension/promotion-entry.mjs';
 import {PRODUCT_PAGE} from '../chrome-extension/products.mjs';
 import {SampleLease} from '../chrome-extension/order-sample-core.mjs';
 
+import {storeDetailIds} from '../chrome-extension/store-details.mjs';
+test('连锁登录账号与资料页门店编号分别识别',()=>{
+  assert.deepEqual(storeDetailIds('登录账号：chain_demo_123\n门店ID：\n001234'),['001234']);
+  assert.deepEqual(storeDetailIds('登录账号：123456\n门店ID：chain_demo_123'),[]);
+  assert.deepEqual(storeDetailIds('门店id 1234\n门店 ID：5678'),['1234','5678']);
+});
 const promo=HOME+'#https://waimaieapp.meituan.com/ad/v1/rpc?bsid=test-only#/subapp/isomor_sg_onestop/pages/onestop/index';
 const job={id:'job',protocol:3,automatic_navigation:true,kind:'agent.collect_traffic',source_directory:'Profile 2',expected_store_id:'store-a'};
 function fixture(initial=[]){
@@ -64,7 +70,7 @@ test('tab and live route caches are isolated by store and browser profile',async
 test('read, write, inventory and verification have explicit destinations',()=>{
   for(const kind of ['agent.collect_promo','agent.promotion_read','agent.promotion_write'])assert.equal(taskPage({...job,kind,promotion_url:promo}),promo);
   assert.equal(taskPage({...job,kind:'agent.collect_products'}),PRODUCT_PAGE);
-  assert.equal(taskPage({...job,kind:'verify'}),TRAFFIC);
+  assert.equal(taskPage({...job,kind:'verify'}),STORE_DETAILS);
 });
 test('invalid routes and cancelled jobs cannot navigate and login redirects remain explicit',async()=>{
   const f=fixture();

@@ -42,4 +42,4 @@ docker compose up -d --wait
 python3 scripts/verify_local_update.py
 echo '更新核验通过。访问 http://127.0.0.1:8000，首次初始化需使用 .env 中的 BOOTSTRAP_TOKEN。'
 echo '查看状态：docker compose ps；停止服务：docker compose stop（保留数据）。'
-echo '本机 Chrome 登录绑定：另开终端运行 sh scripts/start_browser.sh，输入工作台管理员登录凭据。'
+echo '本机 Chrome 登录绑定：另开终端运行 sh scripts/start_browser.sh，程序自动读取本机连接配置。'

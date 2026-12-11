@@ -3,3 +3,19 @@
 @media(max-width:700px){.content.canvas-mode{padding:16px 10px}.canvas-stage{height:65vh;min-height:450px}.canvas-toolbar select{width:calc(50% - 7px);max-width:none}.canvas-toolbar .canvas-search{width:100%}.canvas-save-status{margin-left:0}.canvas-minimap{width:100px;height:70px;bottom:76px;right:8px}.canvas-controls{left:8px;bottom:8px;max-width:calc(100% - 16px);gap:2px;padding:4px}.canvas-controls .canvas-button{padding:6px}.canvas-hint{line-height:1.7}}
 /* Connection handles sit outside cards; only privileged users receive handles. */
 .canvas-node{overflow:visible}.canvas-node-handle{border-radius:8px 8px 0 0}.canvas-node-body{overflow:hidden}.canvas-port{position:absolute;top:81px;width:18px;height:18px;min-width:18px;padding:0;border:2px solid #75e7bb;border-radius:50%;background:#123c2e;cursor:crosshair;touch-action:none;z-index:3}.canvas-port.port-in{left:-10px}.canvas-port.port-out{right:-10px}.canvas-port:hover,.canvas-port:focus-visible{background:#00ce96;outline:3px solid #36e0aa44}.canvas-port:disabled{opacity:.3;cursor:not-allowed}.canvas-edges path{stroke-dasharray:none}.canvas-edges .canvas-wire{stroke:#8cffe0;stroke-width:2.5;stroke-dasharray:6 5}.connecting .canvas-port{box-shadow:0 0 0 4px #3ae0a72b}.canvas-node:has(.canvas-port:focus-visible){z-index:4}
+
+#main-panel:fullscreen {
+  display: flex;
+  flex-direction: column;
+  background: #091011;
+}
+#main-panel:fullscreen > :not(.ops-canvas) { display: none; }
+#main-panel:fullscreen .ops-canvas {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+#main-panel:fullscreen .canvas-stage { flex: 1; min-height: 0; }

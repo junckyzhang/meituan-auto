@@ -99,7 +99,7 @@ def parse_part(part, body):
     return result
 
 
-async def collect(page, dataset, expected_id, verify_identity, timeout=60):
+async def collect(page, dataset, expected_id, verify_identity, timeout=60, *, use_binding=False):
     if dataset not in {"traffic","promo"}: raise CollectionError("CAPABILITY_UNAVAILABLE")
     if await route_failed(page): raise CollectionError("MERCHANT_ROUTE_NOT_FOUND")
     if await verify_identity(page)!=expected_id: raise CollectionError("STORE_MISMATCH")
@@ -118,7 +118,8 @@ async def collect(page, dataset, expected_id, verify_identity, timeout=60):
             if response.request.frame.page != page: return
             if response.status!=200: raise CollectionError("MERCHANT_HTTP_ERROR")
             body=await response.json()
-            assert_response_store(response.url,response.request.post_data,body,expected_id)
+            if not use_binding:
+                assert_response_store(response.url,response.request.post_data,body,expected_id)
             parsed=parse_part(part,body)
             metrics.update(parsed)
             parts[part]=True

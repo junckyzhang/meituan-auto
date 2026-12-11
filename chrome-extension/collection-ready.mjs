@@ -4,7 +4,7 @@ import {dismissCollectionOverlay} from './dismiss-overlays.mjs';
 
 const fatal=new Set(['LOGIN_REQUIRED','STORE_MISMATCH','PAGE_STORE_CHANGED','PAGE_STORE_ID_AMBIGUOUS',
   'DESKTOP_PAGE_CHANGED','DESKTOP_OPERATION_TIMEOUT','DESKTOP_DEBUGGER_UNAVAILABLE']);
-const WAIT_SECONDS=[40,40,30],ATTEMPTS=WAIT_SECONDS.length;
+const WAIT_SECONDS=[40,50,60],ATTEMPTS=WAIT_SECONDS.length;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // Automatic navigation already selected this store's target page. Each attempt
@@ -15,7 +15,7 @@ export async function collectReady(session,dataset,{now=Date.now,sleep=pause}={}
   for(let attempt=1;attempt<=ATTEMPTS;attempt++){
     const WAIT_MS=WAIT_SECONDS[attempt-1]*1000;
     const started=now(),until=Math.min(session.deadline-5000,started+WAIT_MS);
-    let live=true,pageReady=false,identity=false,fatalError=null,lastError=null;
+    let live=true,pageReady=false,fatalError=null,lastError=null;
     const requests=new Map(),parts=new Set(),metrics={},reads=new Set(),tabs=new Set();
     // CDP can also stall. Bound each awaited call by the current attempt.
     const bounded=async (work,limit=until)=>{
@@ -82,25 +82,25 @@ export async function collectReady(session,dataset,{now=Date.now,sleep=pause}={}
             const dismissed=await bounded(dismissCollectionOverlay(session,{
               active:()=>live&&now()<until,until:Date.now()+Math.max(0,until-now())}));
             if(dismissed){await sleep(Math.min(250,Math.max(0,until-now())));continue;}
-            await bounded(session.headerIdentity(false));identity=true;
+
             if(dataset==='promo'&&!parts.has('today'))await bounded(promotionPage(session,'base_bid',{tab:true,tabSelections:tabs}));
             if(fatalError)throw fatalError;
             if(parts.has(required)&&wanted.every(part=>parts.has(part)))break;
           }
-        }catch(e){identity=false;fail(e);if(fatalError)throw fatalError;}
+        }catch(e){fail(e);if(fatalError)throw fatalError;}
         await sleep(Math.min(250,Math.max(0,until-now())));
       }
       if(fatalError)throw fatalError;
-      if(pageReady&&identity&&parts.has(required)){
+      if(pageReady&&parts.has(required)){
         // No missing source is replaced by a preceding task or attempt.
-        await bounded(session.headerIdentity(false),Math.min(session.deadline,now()+5000));
+        await bounded(session.check(),Math.min(session.deadline,now()+5000));
         if(fatalError)throw fatalError;
         const collection=snapshot(dataset,session.job.expected_store_id,metrics,parts);
-        return {collection,identity_evidence:{method:'page_header',observed_store_id:session.job.expected_store_id,
+        return {collection,identity_evidence:{method:'profile_binding',observed_store_id:session.job.expected_store_id,
           observed_at:collection.collected_at,parts:collection.parts}};
       }
-      last=lastError||Object.assign(Error(pageReady?(identity?'COLLECTION_TIMEOUT':'PAGE_STORE_ID_MISSING'):'DESKTOP_PAGE_LOAD_TIMEOUT'),
-        {stage:pageReady?(identity?'response':'identity'):'page'});
+      last=lastError||Object.assign(Error(pageReady?'COLLECTION_TIMEOUT':'DESKTOP_PAGE_LOAD_TIMEOUT'),
+        {stage:pageReady?'response':'page'});
     }catch(e){
       last=e;if(fatal.has(e.message))throw e;
     }finally{

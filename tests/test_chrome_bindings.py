@@ -189,7 +189,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.playwright.chromium.launch_persistent_context = AsyncMock(return_value=context)
         run = command(kind="login")
         await self.owner.execute(run)
-        page.goto.assert_awaited_once_with("https://waimaie.meituan.com/", wait_until="domcontentloaded", timeout=30000)
+        page.goto.assert_awaited_once_with("https://shangoue.meituan.com/#/page/sellercenter/commonWrapper?tabId=20&menuId=800005", wait_until="domcontentloaded", timeout=30000)
         self.assertEqual(self.playwright.chromium.launch_persistent_context.call_args.args[0],
                          str(self.root / "profiles" / run["chrome_profile_id"] / "chrome"))
 

@@ -1,6 +1,7 @@
 import {parseTraffic} from './traffic.mjs';
 export const BASE='http://127.0.0.1:18765';
 export const HOME='https://shangoue.meituan.com/';
+export const STORE_DETAILS='https://shangoue.meituan.com/#/page/sellercenter/commonWrapper?tabId=20&menuId=800005';
 export const TRAFFIC='https://shangoue.meituan.com/#/seller/business-traffic-analysis/BusinessTrafficAnalysisPC';
 export const HOSTS=['shangoue.meituan.com','waimaie.meituan.com','e.meituan.com'];
 export function merchant(url){try{const u=new URL(url);return u.protocol==='https:'&&HOSTS.includes(u.hostname)&&!/(login|passport)/i.test(u.href);}catch{return false;}}

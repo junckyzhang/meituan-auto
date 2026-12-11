@@ -4,7 +4,7 @@ const names={traffic:'全店流量',promo:'推广数据',products:'商品数据'
 const states={pending:'等待处理',running:'运行中',complete:'已完成',missed:'缺采',cancelled:'已取消',queued:'等待浏览器',succeeded:'采集任务成功',failed:'采集失败'};
 const quality={complete:'完整',partial:'部分缺失',missing:'缺失'};
 const stages={profile:'浏览器连接',page:'页面加载',response:'接口读取',identity:'门店识别',metrics:'指标校验'};
-const errors={BROWSER_OFFLINE:'浏览器连接程序离线，请在电脑终端运行 sh scripts/start_browser.sh，输入工作台管理员登录凭据并保持窗口运行',MERCHANT_RESPONSE_INVALID:'接口数据未通过格式或数值校验',COLLECTION_TIMEOUT:'等待必要采集指标超时',LOGIN_REQUIRED:'美团登录已失效',
+const errors={BROWSER_OFFLINE:'浏览器连接程序离线，请在电脑终端运行 sh scripts/start_browser.sh，并保持窗口运行',MERCHANT_RESPONSE_INVALID:'接口数据未通过格式或数值校验',COLLECTION_TIMEOUT:'等待必要采集指标超时',LOGIN_REQUIRED:'美团登录已失效',
   TRAFFIC_API_REJECTED:'流量接口返回业务错误',TRAFFIC_RESPONSE_FORMAT_INVALID:'流量接口结构不兼容',TRAFFIC_TOTAL_MISSING:'未收到全店汇总',
   TRAFFIC_TOTAL_AMBIGUOUS:'存在多个全店汇总',TRAFFIC_METRIC_MISSING:'缺少必要流量人数',TRAFFIC_METRIC_INVALID:'流量字段格式异常',TRAFFIC_METRIC_AMBIGUOUS:'流量字段重复',
   BROWSER_WORKER_UPDATE_REQUIRED:'本机连接程序需要更新',DESKTOP_EXTENSION_UPDATE_REQUIRED:'浏览器扩展需要更新',STORE_MISMATCH:'当前门店与绑定门店不一致',

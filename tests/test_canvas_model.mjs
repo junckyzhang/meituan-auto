@@ -141,3 +141,20 @@ test('reveal does not manufacture missing or archived nodes',()=>{
   data.physical_stores[0].archived=true;
   assert.equal(revealNode(data,saved,'channel:store-0-meituan',1000,600),null);
 });
+
+test('new agents stay near a moved channel and avoid a hidden card in the preferred slot',()=>{
+  const data=fixture(), saved=layout(), agent=data.agents[0], id='agent:'+agent.id;
+  const channel='channel:'+agent.channel_store_id;
+  saved.positions[channel]={x:8500,y:-7000};
+  saved.positions['agent:'+data.agents.at(-1).id]={x:8790,y:-7000};
+  saved.collapsed=['physical:store-1'];
+  const result=revealNode(data,saved,id,900,600,true);
+  assert.deepEqual(result.layout.positions[id],{x:8500,y:-6788});
+  assert.ok(!saved.positions[id]);
+  for(const node of buildGraph(data,{...result.layout,collapsed:[]}).nodes){
+    if(node.id===id)continue;
+    assert.ok(Math.abs(node.x-result.target.x)>=290 || Math.abs(node.y-result.target.y)>=212);
+  }
+  assert.ok(visibleInViewport(result.target,result.layout.viewport,900,600,0));
+  assert.deepEqual(revealNode(data,result.layout,id,900,600,true).layout.positions,result.layout.positions);
+});

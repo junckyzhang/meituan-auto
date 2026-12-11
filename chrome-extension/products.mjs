@@ -83,5 +83,5 @@ export async function collectProducts(session){
   const at=new Date().toISOString().replace(/Z$/,'+00:00');
   return {collection:{dataset:'products',observed_store_id:observed,collected_at:at,parts:['products'],
     metrics:{products:[...map.values()],total:first.total,pages,expected_pages:expected}},
-    identity_evidence:{method:'page_header',observed_store_id:observed,observed_at:at,parts:['products']}};
+    identity_evidence:{method:'profile_binding',observed_store_id:observed,observed_at:at,parts:['products']}};
 }

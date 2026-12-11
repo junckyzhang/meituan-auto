@@ -30,6 +30,16 @@ export async function mountCanvas(container,options) {
   const save=button('保存',()=>flush());
   toolbar.append(search,store,platform,operator,attention,status,save);
   if(actions.connect)toolbar.append(button('手动连线',()=>actions.chooseConnection(submitConnection)));
+  const fullscreen = button('画布全屏', () => document.fullscreenElement === container
+    ? document.exitFullscreen() : container.requestFullscreen());
+  function syncFullscreen(){
+    const active = document.fullscreenElement === container;
+    fullscreen.textContent = active ? '退出全屏' : '画布全屏';
+    fullscreen.setAttribute('aria-pressed', String(active));
+  }
+  syncFullscreen();
+  document.addEventListener('fullscreenchange', syncFullscreen);
+  toolbar.append(fullscreen);
   const stage=make('div','canvas-stage');stage.tabIndex=0;stage.setAttribute('aria-label','运营画布，拖动空白区域平移，滚轮缩放；拖动卡片标题调整布局');
   const world=make('div','canvas-world');const lines=svg('svg');lines.classList.add('canvas-edges');const cards=make('div','canvas-cards');world.append(lines,cards);stage.append(world);
   const empty=make('div','canvas-empty');empty.hidden=true;stage.append(empty);
@@ -152,6 +162,7 @@ export async function mountCanvas(container,options) {
     }else if(node.kind==='physical'){
       body.append(make('p','',node.item.address||'地址未填写'),make('div','node-metrics',`${node.channelCount} 个渠道店  ·  ${node.agentCount} 个 Agent`));
       footer.append(button(node.expanded?'收起关联':'展开关联',()=>{checkpoint();const set=new Set(layout.collapsed);if(node.expanded)set.add(node.id);else set.delete(node.id);layout.collapsed=[...set];if(filters.query){search.value='';filters.query='';}rebuild(false);changed();},'node-action'));
+      if(actions.editPhysical)footer.append(button('编辑名称',action(()=>actions.editPhysical(node.item)),'node-action'));
       if(actions.addChannel)footer.append(button('＋ 渠道',action(()=>actions.addChannel(node.item)),'node-action accent'));
     }else if(node.kind==='channel'){
       body.append(make('p','',`${platformLabels[node.item.platform]} · ${node.physicalName}`));
@@ -226,8 +237,8 @@ export async function mountCanvas(container,options) {
   stage.addEventListener('keydown',event=>{if(event.key==='Escape'){cancelWire();return;}if(event.target.closest('button,input,select'))return;if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='z'){event.preventDefault();restore(event.shiftKey?future:history,event.shiftKey?history:future);}});
   const observer=new ResizeObserver(()=>paint());observer.observe(stage);
   const beforeUnload=event=>{if(dirty){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',beforeUnload);
-  const revealed=options.revealId?revealNode(data,layout,options.revealId,stage.clientWidth,stage.clientHeight):null;
+  const revealed=options.revealId?revealNode(data,layout,options.revealId,stage.clientWidth,stage.clientHeight,options.revealId.startsWith('agent:')):null;
   if(revealed){layout=revealed.layout;revealedId=revealed.target.id;changed();}
   rebuild(false);updateHistory();
-  return {revealedId,flush,async dispose({discard=false}={}){if(relationTask)await relationTask;cancelWire();clearTimeout(timer);if(discard){if(inflight)try{await inflight;}catch{}}else await flush();disposed=true;clearTimeout(timer);clearTimeout(searchTimer);if(frame)cancelAnimationFrame(frame);observer.disconnect();window.removeEventListener('beforeunload',beforeUnload);root.remove();}};
+  return {revealedId,flush,async dispose({discard=false}={}){if(relationTask)await relationTask;cancelWire();clearTimeout(timer);if(discard){if(inflight)try{await inflight;}catch{}}else await flush();disposed=true;clearTimeout(timer);clearTimeout(searchTimer);if(frame)cancelAnimationFrame(frame);observer.disconnect();document.removeEventListener('fullscreenchange',syncFullscreen);window.removeEventListener('beforeunload',beforeUnload);root.remove();}};
 }

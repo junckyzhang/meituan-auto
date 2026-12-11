@@ -7,7 +7,7 @@ PORTALS = {
     "jd_instant": "https://store.jddj.com/",
 }
 # Use the established merchant sign-in entry before visiting the work page.
-LOGIN_PORTALS = {**PORTALS, "meituan": "https://waimaie.meituan.com/"}
+LOGIN_PORTALS = {**PORTALS, "meituan": "https://shangoue.meituan.com/#/page/sellercenter/commonWrapper?tabId=20&menuId=800005"}
 MERCHANT_HOSTS = {
     "meituan": {"shangoue.meituan.com", "waimaie.meituan.com", "e.meituan.com"},
     "taobao_flash": {"napos.ele.me"},

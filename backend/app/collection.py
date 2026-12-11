@@ -23,7 +23,7 @@ def collection_failure(value):
         return None
     # New schedules carry each completed attempt's limit; retain old receipts.
     if isinstance(wait,list):
-        if any(type(n) is not int for n in wait) or wait != [40,40,30][:attempts]:
+        if any(type(n) is not int for n in wait) or wait not in ([40,50,60][:attempts], [40,40,30][:attempts]):
             return None
     elif type(wait) is not int or attempts not in {30:(1,2,3),60:(1,2)}.get(wait,()):
         return None
@@ -62,13 +62,18 @@ def identity_diagnostic(value, expected_store_id=None):
     return {'expected_store_id': expected, 'part': value['part'], 'candidates': clean}
 
 
-def validate_identity_evidence(value, expected_store_id, dataset=None, now=None):
+def validate_identity_evidence(value, expected_store_id, dataset=None, now=None, method="page_header"):
     """Fresh displayed store ID from this operation's selected page header."""
     def invalid():
         raise DomainError('INVALID_IDENTITY_EVIDENCE', '缺少本次页面右上角门店 ID 的有效核验记录', 422)
     if not isinstance(value, dict) or set(value) != {'method', 'observed_store_id', 'observed_at', 'parts'}:
         invalid()
-    if value['method'] != 'page_header' or not expected_store_id or value['observed_store_id'] != expected_store_id:
+    accepted_methods = {method}
+    if dataset in PARTS and method == 'page_header':
+        accepted_methods.add('profile_binding')
+    if not isinstance(value['method'], str) or value['method'] not in accepted_methods or not expected_store_id or value['observed_store_id'] != expected_store_id:
+        invalid()
+    if method == 'store_details' and not re.fullmatch(r'[0-9]{1,128}', expected_store_id):
         invalid()
     try:
         at = datetime.fromisoformat(value['observed_at'])

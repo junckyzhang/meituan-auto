@@ -6,7 +6,6 @@ profiles are supported. Cookie values remain on the desktop worker.
 import argparse
 import asyncio
 import fcntl
-import getpass
 import json
 import os
 from pathlib import Path
@@ -29,6 +28,7 @@ from backend.app.collection import COLLECTIONS, validate_snapshot, validate_iden
 from scripts.identity_text import store_id_text
 from scripts.desktop_bridge import DesktopBridge, OrderProgressError
 from scripts.command_pool import CommandPool
+from backend.app.settings import connector_credential
 
 
 class BrowserError(Exception):
@@ -70,7 +70,7 @@ class Client:
 
     def post(self, path, data):
         request = Request(self.url + path, data=json.dumps(data,ensure_ascii=False).encode(), method="POST",
-                          headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.token})
+                          headers={"Content-Type": "application/json", "Authorization": self.token if self.token.startswith("ChromeHost ") else "Bearer " + self.token})
         try:
             if not hasattr(self.transport, "opener"):
                 self.transport.opener = build_opener(ProxyHandler({}), NoRedirect())
@@ -329,10 +329,12 @@ class ChromeOwner:
                    if key in command}
         try:
             result = await self.desktop_bridge.execute(command, None)
-            if result.get('observed_store_id') != command['external_store_id']:
+            verifying = command['kind'] == 'verify'
+            expected = result.get('observed_store_id') if verifying else command['external_store_id']
+            if result.get('observed_store_id') != expected:
                 raise BrowserError('STORE_MISMATCH')
-            evidence = validate_identity_evidence(result.get('identity_evidence'), command['external_store_id'],
-                                                  COLLECTIONS.get(command['kind']))
+            evidence = validate_identity_evidence(result.get('identity_evidence'), expected, COLLECTIONS.get(command['kind']),
+                                                  method='store_details' if verifying else 'page_header')
             output = {'observed_store_id': evidence['observed_store_id'],
                       'source_directory': command['source_directory'], 'identity_evidence': evidence}
             if command['kind'] in COLLECTIONS:
@@ -397,11 +399,39 @@ class ChromeOwner:
                 print("打开已有 Chrome 资料：" + command["chrome_profile_name"] + " (" + command["source_directory"] + ")", flush=True)
                 await asyncio.to_thread(open_login, command["source_directory"], LOGIN_PORTALS[command["platform"]])
                 return {"source_directory": command["source_directory"]}
-            if not command.get('external_store_id'):
+            if kind != 'verify' and not command.get('external_store_id'):
                 raise BrowserError('STORE_ID_REQUIRED')
             return await self.execute_desktop(command)
         if kind in {'agent.promotion_write','agent.promotion_read'}:raise BrowserError('EXISTING_CHROME_REQUIRED')
-        if kind != 'login':
+        if kind == 'verify' and command['platform'] == 'meituan':
+            page = await self.page(command)
+            url = LOGIN_PORTALS['meituan']
+            await page.goto(url, wait_until='domcontentloaded', timeout=30000)
+            parser = (Path(__file__).resolve().parents[1] / 'chrome-extension/store-details.mjs').read_text()
+            expression = parser.split('export ', 1)[1]
+            until = time.monotonic() + 30
+            while time.monotonic() < until:
+                if page.url != url:
+                    raise BrowserError('LOGIN_REQUIRED' if 'login' in page.url.lower() else 'DESKTOP_PAGE_CHANGED')
+                ids = set()
+                for frame in page.frames:
+                    origin = urlsplit(frame.url)
+                    if origin.scheme != 'https' or origin.hostname not in MERCHANT_HOSTS['meituan']:
+                        continue
+                    if frame != page.main_frame and not await (await frame.frame_element()).is_visible():
+                        continue
+                    ids.update(await frame.evaluate('(' + expression + ')()'))
+                if len(ids) > 1:
+                    raise BrowserError('PAGE_STORE_ID_AMBIGUOUS')
+                if ids:
+                    from datetime import datetime, timezone
+                    observed = ids.pop()
+                    return {'observed_store_id': observed, 'identity_evidence': {
+                        'method': 'store_details', 'observed_store_id': observed, 'parts': [],
+                        'observed_at': datetime.now(timezone.utc).isoformat()}}
+                await asyncio.sleep(.25)
+            raise BrowserError('PAGE_STORE_ID_MISSING')
+        if kind != 'login' and kind not in COLLECTIONS:
             self.reload_identity_profiles()
             if not self.identity_profiles.get(command['platform']):
                 if kind != 'verify' or command['platform'] != 'meituan':
@@ -419,17 +449,22 @@ class ChromeOwner:
             await page.goto(PORTALS[command["platform"]], wait_until='domcontentloaded',timeout=30000)
         if command['platform'] == 'meituan' and await route_failed(page):
             raise BrowserError('MERCHANT_ROUTE_NOT_FOUND')
+        if kind in COLLECTIONS:
+            if command["platform"] != "meituan": raise BrowserError("CAPABILITY_UNAVAILABLE")
+            async def bound_store(current_page):
+                url = urlsplit(current_page.url)
+                if url.scheme != 'https' or url.hostname not in MERCHANT_HOSTS['meituan'] or 'login' in current_page.url.lower():
+                    raise BrowserError('LOGIN_REQUIRED')
+                return command['external_store_id']
+            observed = await bound_store(page)
+            snapshot = await collect(page,COLLECTIONS[kind],observed,bound_store, use_binding=True)
+            return {"observed_store_id":observed,"collection":snapshot, "identity_evidence":{
+                "method":"profile_binding","observed_store_id":observed,"parts":snapshot["parts"],
+                "observed_at":snapshot["collected_at"]}}
         profile = await self.identity_profile(page, command)
-        # Every Agent handler must operate on this page. No fallback to a default
-        # context, global cookies, legacy subprocess or another open Chrome tab.
         observed = await observe_store(page, command["platform"], profile)
         if kind.startswith("agent.") and observed != command["external_store_id"]:
             raise BrowserError("STORE_MISMATCH")
-        if kind in COLLECTIONS:
-            if command["platform"] != "meituan": raise BrowserError("CAPABILITY_UNAVAILABLE")
-            snapshot=await collect(page,COLLECTIONS[kind],command["external_store_id"],
-                                   lambda p: observe_store(p,command["platform"],profile))
-            return {"observed_store_id":observed,"collection":snapshot}
         return {"observed_store_id": observed}
 
     async def close(self):
@@ -486,11 +521,22 @@ async def complete_command(owner,client,host_id,command):
             await asyncio.sleep(2)
 
 
-async def serve_commands(owner,client,host_id,register,concurrency=2):
+async def serve_commands(owner,client,host_id,register,concurrency=None):
     last_inventory=time.monotonic()
     pool=CommandPool(concurrency)
     try:
-        await asyncio.to_thread(register)
+        waiting_for_workspace = False
+        while True:
+            try:
+                await asyncio.to_thread(register)
+                break
+            except BrowserError as exc:
+                if str(exc) != "WORKBENCH_HTTP_425":
+                    raise
+                if not waiting_for_workspace:
+                    print("本机连接已就绪，等待工作台首次初始化。", flush=True)
+                    waiting_for_workspace = True
+                await asyncio.sleep(5)
         announced = False
         while True:
             command=None
@@ -510,7 +556,7 @@ async def serve_commands(owner,client,host_id,register,concurrency=2):
                 command = await asyncio.to_thread(client.claim, host_id) if pool.available else None
                 if not announced:
                     print("Chrome 连接程序已在线，任务领取接口正常，18765 端口已就绪。请在渠道门店点击「登录门店绑定」。", flush=True)
-                    print(f"不同门店并发上限：{pool.limit}；同一门店和 Chrome 资料串行执行。",flush=True)
+                    print(f"不同门店并发上限：{pool.limit or '所有独立资料'}；同一门店和 Chrome 资料串行执行。",flush=True)
                     announced = True
                 if command:
                     print("已领取浏览器任务：" + command['kind'] + " · " + command['id'], flush=True)
@@ -521,7 +567,7 @@ async def serve_commands(owner,client,host_id,register,concurrency=2):
                     raise
             except (OSError, TimeoutError):
                 print("工作台暂不可达，稍后重连。", flush=True)
-            await asyncio.sleep(.2 if command else 2)
+            await asyncio.sleep(0 if command else 2)
     finally:
         await pool.close()
 
@@ -540,7 +586,16 @@ async def run(args, root):
     if not host_file.exists():
         private_json(host_file, {"host_id": str(uuid4())})
     host_id = identifier(json.loads(host_file.read_text())["host_id"])
-    token = os.environ.get("WORKBENCH_TOKEN") or getpass.getpass("工作台管理员登录凭据（输入不显示）：")
+    token = os.environ.get("WORKBENCH_TOKEN")
+    if not token:
+        secret = os.environ.get("BOOTSTRAP_TOKEN")
+        config = Path(__file__).resolve().parents[1] / ".env"
+        if not secret and config.is_file():
+            secret = next((line.partition("=")[2] for line in config.read_text().splitlines()
+                           if line.startswith("BOOTSTRAP_TOKEN=")), None)
+        if not secret:
+            raise BrowserError("请先运行 sh scripts/start_local.sh 生成本机连接配置。")
+        token = connector_credential(secret, host_id)
     client = Client(args.url, token.strip())
     if rule_path:
         print('已读取门店识别配置：'+str(rule_path),flush=True)
@@ -575,8 +630,8 @@ def main():
     parser.add_argument("--data-root", type=Path, default=Path(__file__).resolve().parents[1] / ".local" / "chrome-host")
     parser.add_argument("--identity-profiles", help="Reviewed current-store DOM selectors, keyed by platform")
     parser.add_argument("--check-config", action="store_true", help="Check identity rules without credentials, browser launch or service access")
-    parser.add_argument("--concurrency", type=int, choices=range(1,9), default=2,
-                        help="同时执行的门店任务数（1–8，默认 2）；同一门店/Chrome 资料保持串行")
+    parser.add_argument("--concurrency", type=int, choices=range(1,9), default=None,
+                        help="同时执行的门店任务数（可选 1–8，默认所有独立资料并行）；同一门店/Chrome 资料保持串行")
     args = parser.parse_args()
     if args.check_config:
         try:
@@ -603,8 +658,8 @@ def main():
             pass
         except (BrowserError, ExistingChromeError) as exc:
             tips = {
-                'WORKBENCH_HTTP_401': '工作台管理员凭据无效，请重新启动并输入当前管理员登录凭据。',
-                'WORKBENCH_HTTP_403': '当前凭据没有本机连接权限，请使用管理员登录凭据。',
+                'WORKBENCH_HTTP_401': '本机连接凭据无效，请确认工作台与连接程序使用同一份本地配置。',
+                'WORKBENCH_HTTP_403': '当前连接程序所属账号没有本机连接权限。',
                 'WORKBENCH_HTTP_404': '工作台接口版本不匹配，请运行 sh scripts/start_local.sh 更新服务后重试。',
                 'WORKBENCH_HTTP_422': '工作台拒绝连接协议，请更新服务并重启连接程序，不要继续等待浏览器任务。',
                 'DESKTOP_BRIDGE_UNAVAILABLE': '18765 端口无法监听，请检查是否已有另一个连接程序运行。',
